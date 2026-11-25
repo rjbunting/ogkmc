@@ -481,6 +481,69 @@ def test_pd100_ho3_mirror_mapping_tolerates_gas_relaxation_distortion(monkeypatc
     )
 
 
+def test_pd100_h2o4_refines_mirror_related_placements_independently():
+    from ogkmc.core.graph import build_graph
+    from ogkmc.sites.adsorbate import _geometry_connectivity_mismatch_for_cliques
+    from ogkmc.sites.identity import site_identifier
+    from ogkmc.species.reactant import Reactant, find_unique_atoms
+
+    data = json.loads(
+        (Path(__file__).parent / "data" / "pd100_ho3_mirror.json").read_text()
+    )
+    slab = Atoms("Pd64", positions=data["slab_positions_A"],
+                 cell=data["cell_A"], pbc=True)
+    slab.arrays["surface"] = np.asarray(data["slab_surface_tags"], dtype=np.int8)
+    graph = build_graph(slab)
+    # Fix the nonplanar starting conformer independently of the RDKit version.
+    molecule = Atoms(["H", "O", "O", "O", "O", "H"], positions=[
+        [9.608528531, 7.120543362, 6.898579059],
+        [8.856878431, 7.596076783, 6.503360996],
+        [8.191738700, 6.410392005, 6.000000000],
+        [7.151602908, 6.000000000, 6.919428776],
+        [6.000000000, 6.865418795, 6.774521087],
+        [6.502080905, 7.692944665, 6.884827690],
+    ])
+    molecule.arrays["surface"] = np.full(len(molecule), 2, dtype=np.int8)
+    reactant = Reactant("[H]OOOO[H]", molecule, build_graph(molecule), anchor_atoms=[1, 2])
+    reactant.unique_nodes = find_unique_atoms(reactant)
+    sites = find_adsorbate_sites(
+        graph, reactant, n_shells_anchor=2, include_partial=False,
+        prune_stable_only=False,
+    )
+    representative = [None, frozenset({1, 13}), frozenset({1, 17}), None, None, None]
+    original = next(site for site in sites if site.atom_cliques == representative)
+    swapped = [None, representative[2], representative[1], None, None, None]
+    assert swapped in original.members
+    swapped_nodes = original.member_node_ids[original.members.index(swapped)]
+    original_id = site_identifier(original)
+
+    refined = optimise_adsorbate_site_positions(graph, reactant.smiles, reactant)
+    assert refined is graph.graph["adsorbate_sites"][reactant.smiles]
+    split_site = next(site for site in refined if swapped_nodes in site.member_node_ids)
+    assert split_site is not original
+    assert site_identifier(original) != original_id
+    assert len({site.iso_class for site in refined}) == len(refined)
+    for site in (original, split_site):
+        for member_index, (cliques, node_ids) in enumerate(
+            zip(site.members, site.member_node_ids)
+        ):
+            positions = np.array([graph.nodes[nid]["position"] for nid in node_ids])
+            assert _molecular_mapping_preserves_handedness(reactant.atoms.positions, positions)
+            assert _adsorbate_pose_is_outward(graph, cliques, positions, graph.graph["pbc"])
+            assert _geometry_connectivity_mismatch_for_cliques(
+                graph, cliques, reactant, positions,
+            ) is None
+            for nid in node_ids:
+                node = graph.nodes[nid]
+                assert node["iso_class"] == node["site_iso_class"] == site.iso_class
+                assert node["site_member_index"] == member_index
+            for clique in (clique for clique in cliques if clique is not None):
+                assert any(
+                    indexed_site is site and index == member_index
+                    for indexed_site, index in graph.graph["clique_to_members"][clique]
+                )
+
+
 def test_decorated_propagation_fails_closed_for_nonisomorphic_members():
     graph = nx.Graph()
     graph.graph["cell"] = np.eye(3) * 20.0

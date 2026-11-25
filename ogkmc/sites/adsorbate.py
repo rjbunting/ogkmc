@@ -2108,6 +2108,10 @@ def _molecular_mapping_preserves_handedness(
     return rmsd <= float(rmsd_tol)
 
 
+class _AdsorbatePoseTransferError(RuntimeError):
+    """The decorated graphs match but none of the mappings gives a valid pose."""
+
+
 def _propagate_adsorbate_member_positions(
     G: nx.Graph,
     representative_cliques: list,
@@ -2291,7 +2295,8 @@ def _propagate_adsorbate_member_positions(
     if best_positions is not None:
         return best_positions
 
-    raise RuntimeError(
+    error = _AdsorbatePoseTransferError if mappings_tested else RuntimeError
+    raise error(
         "no valid decorated adsorption mapping found "
         f"(tested={mappings_tested}, limit={mapping_limit}, "
         f"outward_rejections={outward_rejections}, "
@@ -2310,6 +2315,45 @@ def _remove_iso_class_nodes(G: nx.Graph, ms: AdsorbateSite) -> None:
     ]
     if to_remove:
         G.remove_nodes_from(to_remove)
+
+
+def _split_adsorbate_site(
+    G: nx.Graph,
+    site: AdsorbateSite,
+    reactant,
+    retained: list[int],
+    deferred: list[int],
+    iso_class: int,
+) -> AdsorbateSite:
+    """Move members that need independent refinement into a new iso-class."""
+    members = [site.members[i] for i in deferred]
+    member_node_ids = [site.member_node_ids[i] for i in deferred]
+    split_site = AdsorbateSite(
+        reactant=site.reactant,
+        n_atoms=site.n_atoms,
+        atom_cliques=members[0],
+        positions=np.asarray([G.nodes[nid]["position"] for nid in member_node_ids[0]]),
+        iso_class=iso_class,
+        members=members,
+        member_node_ids=member_node_ids,
+        ego_graph=_coordination_graph_for_placement(
+            G, members[0], reactant.graph, site.coordination_n_shells,
+        ),
+        n_shells_settled=site.n_shells_settled,
+        coordination_n_shells=site.coordination_n_shells,
+    )
+    site.members = [site.members[i] for i in retained]
+    site.member_node_ids = [site.member_node_ids[i] for i in retained]
+    site.site_id = ""
+    for updated_site in (site, split_site):
+        for index, node_ids in enumerate(updated_site.member_node_ids):
+            for nid in node_ids:
+                G.nodes[nid].update(
+                    iso_class=updated_site.iso_class,
+                    site_iso_class=updated_site.iso_class,
+                    site_member_index=index,
+                )
+    return split_site
 
 
 # ---------------------------------------------------------------------------
@@ -3557,8 +3601,9 @@ def optimise_adsorbate_site_positions(
     supplies an analytical six-coordinate Jacobian to L-BFGS-B.
 
     After refining the representative, full adsorption-coordination graph
-    mappings propagate the new geometry to every other member, including any
-    molecular atom permutation implied by the site isomorphism.
+    mappings propagate the geometry to equivalent members, including any
+    molecular atom permutation implied by the site isomorphism. Members
+    without a valid pose transfer are refined in separate iso-classes.
 
     Parameters
     ----------
@@ -3580,7 +3625,7 @@ def optimise_adsorbate_site_positions(
         Maximum number of connectivity-validity refinement rounds per
         iso-class.  The calculator-free geometry is accepted only once its
         graph has exactly the required intramolecular and surface-anchor
-        connectivity.  Default 3.
+        connectivity and the bonded atoms point outward.  Default 3.
     max_iter : int
         L-BFGS-B iteration cap per restart.  Default 100.
     n_shells_pair : int
@@ -3941,7 +3986,9 @@ def optimise_adsorbate_site_positions(
 
         energy0, _jacobian0 = _make_energy_and_jac(R0, 1.0, 1.0, 1.0)
         E0 = energy0(np.zeros(6))
-        if _geometry_connectivity_mismatch(
+        if _adsorbate_pose_is_outward(
+            G, ms.atom_cliques, cur_pos, pbc,
+        ) and _geometry_connectivity_mismatch(
             G,
             ms,
             reactant,
@@ -4013,7 +4060,9 @@ def optimise_adsorbate_site_positions(
                 except Exception as exc:
                     last_exc = exc
                     continue
-                if mismatch is None:
+                if mismatch is None and _adsorbate_pose_is_outward(
+                    G, ms.atom_cliques, p_k, pbc,
+                ):
                     connected.append((E_k, p_k, k))
                     continue
                 if E_k < best_E:
@@ -4034,7 +4083,7 @@ def optimise_adsorbate_site_positions(
         raise RuntimeError(
             "optimise_adsorbate_site_positions: calculator-free geometry for "
             f"iso-class {ms.iso_class} of {smiles!r} did not satisfy required "
-            f"connectivity after {attempts} attempt(s) "
+            f"connectivity and outward orientation after {attempts} attempt(s) "
             f"(missing={len(missing)}, extra={len(extra)})."
         )
 
@@ -4051,7 +4100,9 @@ def optimise_adsorbate_site_positions(
 
     kept_sites: list[AdsorbateSite] = []
     n_rejected = 0
-    for ms in adsorbate_sites:
+    pending_sites = list(adsorbate_sites)
+    next_iso_class = max(ms.iso_class for ms in adsorbate_sites) + 1
+    for site_index, ms in enumerate(pending_sites):
         try:
             new_pos, E0, Ef, best_idx, n_conn_attempts = _refine(ms)
         except Exception as exc:
@@ -4061,6 +4112,12 @@ def optimise_adsorbate_site_positions(
                     "— rejected"
                 )
             n_rejected += 1
+            if site_index >= len(adsorbate_sites) and len(ms.members) > 1:
+                # Failed transfers need not be equivalent to each other. If
+                # this seed fails, try the remaining members before pruning.
+                pending_sites.append(_split_adsorbate_site(
+                    G, ms, reactant, [0], list(range(1, len(ms.members))), ms.iso_class,
+                ))
             _remove_iso_class_nodes(G, ms)
             continue
 
@@ -4074,10 +4131,12 @@ def optimise_adsorbate_site_positions(
 
         # Push representative positions and propagate to other members using
         # the same decorated coordination graph that defines the iso-class.
-        # Validate the complete class before writing any graph positions.
+        # Validate transfers and regroup members before writing positions.
         n_propagated = 0
         if ms.member_node_ids:
             pending_positions = [new_pos]
+            matching_members = [0]
+            deferred_members: list[int] = []
             if any(c is not None for c in ms.atom_cliques):
                 # Rebuild members at the same substrate-ego depth that defined
                 # their decorated iso-class. The explicit kwarg remains a
@@ -4099,6 +4158,15 @@ def optimise_adsorbate_site_positions(
                             max_mappings=kabsch_max_mappings,
                             _context=connectivity_context,
                         )
+                    except _AdsorbatePoseTransferError as exc:
+                        if not deferred_members:
+                            _log.debug(
+                                "Refining %r adsorption iso-class %d member %d "
+                                "independently: %s",
+                                smiles, ms.iso_class, m_idx, exc,
+                            )
+                        deferred_members.append(m_idx)
+                        continue
                     except Exception as exc:
                         raise RuntimeError(
                             "optimise_adsorbate_site_positions: decorated "
@@ -4106,6 +4174,14 @@ def optimise_adsorbate_site_positions(
                             f"member {m_idx}: {exc}"
                         ) from exc
                     pending_positions.append(member_pos)
+                    matching_members.append(m_idx)
+            if deferred_members:
+                # Start from the member's original placement, which was
+                # built with a proper rotation of the gas reference.
+                pending_sites.append(_split_adsorbate_site(
+                    G, ms, reactant, matching_members, deferred_members, next_iso_class,
+                ))
+                next_iso_class += 1
             for member_index, member_pos in enumerate(pending_positions):
                 push_member_positions_to_graph(
                     G,
@@ -4127,14 +4203,14 @@ def optimise_adsorbate_site_positions(
 
         kept_sites.append(ms)
 
-    if n_rejected:
+    if n_rejected or len(pending_sites) != len(adsorbate_sites):
         adsorbate_sites[:] = kept_sites
         G.graph.setdefault("adsorbate_sites", {})[smiles] = adsorbate_sites
         rebuild_adsorbate_reverse_indexes(G)
-        if verbose:
+        if verbose and n_rejected:
             print(
                 f"  calc-free refinement rejected {n_rejected} "
-                f"iso-class(es); {len(adsorbate_sites)} remain"
+                f"representative candidate(s). {len(adsorbate_sites)} iso-classes remain"
             )
 
     return adsorbate_sites
