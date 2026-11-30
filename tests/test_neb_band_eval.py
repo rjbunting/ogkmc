@@ -19,6 +19,7 @@ from ase.build import add_adsorbate, fcc111
 from ase.calculators.emt import EMT
 from ase.constraints import FixAtoms
 
+from ogkmc.io.atoms import copy_atoms_with_results
 from ogkmc.io.calculators import CalculatorPool
 from ogkmc.sites.stability.band_eval import (
     BandEvaluationError,
@@ -280,13 +281,18 @@ def test_band_image_calculator_cache_and_fallback():
     energy = float(inner.get_potential_energy(initial))
     forces = np.asarray(inner.get_forces(initial), dtype=float)
     facade.store(initial, energy, forces)
+    assert facade.results["energy"] == pytest.approx(energy)
+    np.testing.assert_array_equal(facade.results["forces"], forces)
     assert facade.get_potential_energy(initial) == pytest.approx(energy)
     assert np.allclose(facade.get_forces(initial), forces)
     # A different geometry misses the cache and falls back to the inner
     # calculator instead of serving stale values.
     moved = initial.copy()
     moved.positions[-1] += (0.1, 0.0, 0.0)
+    moved.calc = facade
+    assert copy_atoms_with_results(moved).calc is None
     assert facade.get_potential_energy(moved) != pytest.approx(energy)
+    assert "forces" not in facade.results
 
 
 def test_normalize_and_default_mode():

@@ -1468,7 +1468,7 @@ def test_nonfinite_idpp_output_restores_linear_band_and_calculators(monkeypatch)
             image.positions[:] = np.nan
 
     monkeypatch.setattr(neb_module, "_idpp_interpolate", nonfinite_idpp)
-    calculator = object()
+    calculator = Calculator()
     initial = Atoms("H", positions=[[0.0, 0.0, 0.0]])
     final = Atoms("H", positions=[[3.0, 0.0, 0.0]])
 
@@ -1500,7 +1500,7 @@ def test_make_neb_band_uses_compatible_seed_without_interpolation(monkeypatch):
         raise AssertionError("seeded NEB bands must not be re-interpolated")
 
     monkeypatch.setattr(neb_module, "_idpp_interpolate", fail_idpp)
-    calculator = object()
+    calculator = Calculator()
     initial = Atoms("H", positions=[[0.0, 0.0, 0.0]])
     final = Atoms("H", positions=[[3.0, 0.0, 0.0]])
     seed = [

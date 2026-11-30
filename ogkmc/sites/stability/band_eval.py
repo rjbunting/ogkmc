@@ -27,6 +27,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 from ase import Atoms
+from ase.calculators.calculator import compare_atoms
 
 from ogkmc.utils.logging import get_logger
 
@@ -244,49 +245,36 @@ def resolve_band_evaluator(calculator: Any) -> BandEvaluator | None:
 
 
 class BandImageCalculator:
-    """Per-image calculator facade primed by a batched band evaluation.
+    """Per-image energy and force cache exposed through ASE's calculator API.
 
-    Mirrors the pooled-NEB facade contract: distinct object per image,
-    ``get_forces``/``get_potential_energy`` served from the primed cache when
-    the queried geometry matches the last batched evaluation.  A cache miss
-    (which only happens if ASE queries a geometry outside the batched
-    prefetch) falls back to the single concrete calculator so correctness
-    never depends on prefetch completeness.
+    A batched evaluation can prime the cache. On a miss the facade calls
+    the concrete calculator for that image. ASE also reads ``results``
+    directly when collecting the band.
     """
 
     def __init__(self, fallback_calculator: Any):
         self._fallback = fallback_calculator
-        self._positions: np.ndarray | None = None
-        self._cell: np.ndarray | None = None
-        self._numbers: np.ndarray | None = None
-        self._energy: float | None = None
-        self._forces: np.ndarray | None = None
+        self._atoms: Atoms | None = None
+        self.results: dict[str, Any] = {}
 
-    def _matches(self, atoms: Atoms) -> bool:
-        return bool(
-            self._energy is not None
-            and self._positions is not None
-            and self._cell is not None
-            and self._numbers is not None
-            and np.array_equal(self._positions, np.asarray(atoms.positions))
-            and np.array_equal(self._cell, np.asarray(atoms.cell.array))
-            and np.array_equal(self._numbers, np.asarray(atoms.numbers))
-        )
+    def check_state(self, atoms: Atoms, tol: float = 0.0) -> list[str]:
+        """Report changes since the cached calculation."""
+        return compare_atoms(self._atoms, atoms, tol=tol)
 
     def has_result_for(self, atoms: Atoms) -> bool:
         """Whether energy *and* forces are cached for this exact geometry."""
-        return self._matches(atoms) and self._forces is not None
+        return "forces" in self.results and not self.check_state(atoms)
 
     def store(self, atoms: Atoms, energy: float, forces: np.ndarray) -> None:
-        self._positions = np.asarray(atoms.positions, dtype=float).copy()
-        self._cell = np.asarray(atoms.cell.array, dtype=float).copy()
-        self._numbers = np.asarray(atoms.numbers, dtype=int).copy()
-        self._energy = float(energy)
-        self._forces = np.asarray(forces, dtype=float).copy()
+        self._atoms = atoms.copy()
+        self.results = {
+            "energy": float(energy),
+            "forces": np.asarray(forces, dtype=float).copy(),
+        }
 
     def get_forces(self, atoms: Atoms) -> np.ndarray:
-        if self._matches(atoms) and self._forces is not None:
-            return self._forces.copy()
+        if self.has_result_for(atoms):
+            return self.results["forces"].copy()
         forces = np.asarray(
             self._fallback.get_forces(atoms), dtype=float
         ).copy()
@@ -299,19 +287,16 @@ class BandImageCalculator:
         atoms: Atoms,
         force_consistent: bool = False,
     ) -> float:
-        if self._matches(atoms):
-            return float(self._energy)  # type: ignore[arg-type]
+        if "energy" in self.results and not self.check_state(atoms):
+            return float(self.results["energy"])
         energy = float(
             self._fallback.get_potential_energy(
                 atoms,
                 force_consistent=force_consistent,
             )
         )
-        self._positions = np.asarray(atoms.positions, dtype=float).copy()
-        self._cell = np.asarray(atoms.cell.array, dtype=float).copy()
-        self._numbers = np.asarray(atoms.numbers, dtype=int).copy()
-        self._energy = energy
-        self._forces = None
+        self._atoms = atoms.copy()
+        self.results = {"energy": energy}
         return energy
 
 

@@ -770,7 +770,9 @@ def make_neb_band(
                 type(calculator).__name__,
             )
 
-    if band_evaluator is not None:
+    # ASE collects each image's results even in serial mode. Give calculators
+    # that only implement the energy and force methods a per-image cache.
+    if band_evaluator is not None or not hasattr(calculator, "results"):
         for image in images:
             image.calc = BandImageCalculator(calculator)
     else:
