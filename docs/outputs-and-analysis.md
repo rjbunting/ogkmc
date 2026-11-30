@@ -304,10 +304,13 @@ is rejected. Final-frame marking preserves existing checkpoint byte boundaries.
 Scientific settings must match the checkpoint. The explicit safe-change
 allowlist is limited to `kmc.n_steps`, `kmc.log_every`, `output.log_level`, and
 the `checkpoint.enabled`, `checkpoint.path`, `checkpoint.every_n_steps`, and
-`checkpoint.resume_from` lifecycle fields. The fingerprint content-hashes
-resolvable calculator artifacts, including directory-valued inputs, and records
-the OGKMC source digest, OGKMC version, and installed calculator-package
-versions. Legacy checkpoints without this fingerprint remain readable and use
+`checkpoint.resume_from` lifecycle fields, plus the documented ISAAC export
+settings. The fingerprint content-hashes resolvable calculator artifacts,
+including directory-valued inputs, and checks installed external
+calculator-package versions. It records the OGKMC source digest and version for
+provenance. A compatible checkpoint can resume after an OGKMC build change,
+which is reported by preflight and logged by the run. Legacy checkpoints
+without this fingerprint remain readable and use
 conservative step-based event reconciliation. Their trajectory is still
 reconciled from the checkpoint step. Legacy checkpoint history is retained for
 compatibility and, when its original event log is unavailable, is promoted to

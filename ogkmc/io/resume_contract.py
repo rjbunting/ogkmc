@@ -5,11 +5,13 @@ the checkpoint-producing run and a continuation.  The allowlist is deliberately
 small: a resumed invocation may request more steps, alter console logging, or
 change how and where future checkpoints are written.  Every structure,
 calculator, feed, thermochemistry, and reaction-channel setting remains part of
-the scientific fingerprint.
+the scientific fingerprint. OGKMC's build information is recorded for
+provenance so updated code can resume a compatible checkpoint.
 """
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import asdict, is_dataclass
 from functools import lru_cache
 import hashlib
@@ -56,6 +58,12 @@ SAFE_RESUME_CONFIG_PATHS = frozenset({
     "output.isaac_export_filename",
     "output.log_level",
 })
+
+_OGKMC_BUILD_PATHS = (
+    "_software.ogkmc_version",
+    "_software.ogkmc_source_sha256",
+    "_software.calculator_distributions.ogkmc",
+)
 
 
 def _sha256_file(path: Path) -> tuple[str, int]:
@@ -301,8 +309,8 @@ def _changed_paths(before: Any, after: Any, *, prefix: str = "") -> list[str]:
     return []
 
 
-def verify_resume_contract(cfg: Any, stored: Mapping[str, Any]) -> None:
-    """Raise when *cfg* changes a checkpoint's scientific configuration."""
+def verify_resume_contract(cfg: Any, stored: Mapping[str, Any]) -> str | None:
+    """Reject incompatible checkpoints and report an accepted OGKMC build change."""
     schema_version = str(stored.get("schema_version", ""))
     if schema_version != RESUME_CONTRACT_SCHEMA_VERSION:
         raise ValueError(
@@ -318,10 +326,20 @@ def verify_resume_contract(cfg: Any, stored: Mapping[str, Any]) -> None:
         raise ValueError("checkpoint resume contract fingerprint is corrupt")
 
     current = scientific_config_payload(cfg)
-    current_fingerprint = _fingerprint(current)
-    if current_fingerprint == fingerprint:
-        return
-    changed = _changed_paths(dict(previous), current)
+    if _fingerprint(current) == fingerprint:
+        return None
+
+    compatible_previous = deepcopy(dict(previous))
+    for path in _OGKMC_BUILD_PATHS:
+        _remove_path(compatible_previous, path)
+        _remove_path(current, path)
+    if _fingerprint(compatible_previous) == _fingerprint(current):
+        return (
+            "Checkpoint was written by a different OGKMC build. "
+            "Continuing with the current build and matching scientific settings."
+        )
+
+    changed = _changed_paths(compatible_previous, current)
     detail = ", ".join(changed[:8]) or "unknown fields"
     if len(changed) > 8:
         detail += f", and {len(changed) - 8} more"

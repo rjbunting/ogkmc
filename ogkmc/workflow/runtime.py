@@ -290,7 +290,9 @@ def resolve_run_identity(cfg) -> RunIdentity:
         elif not isinstance(stored_contract, dict):
             raise ValueError("checkpoint resume_contract metadata is malformed")
         else:
-            verify_resume_contract(cfg, stored_contract)
+            build_change = verify_resume_contract(cfg, stored_contract)
+            if build_change:
+                _log.warning("%s", build_change)
 
         event_commit = reconcile_event_log(
             output_dir / cfg.output.reactions_filename,

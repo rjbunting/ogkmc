@@ -124,9 +124,11 @@ def _checkpoint_readiness(cfg: RunConfig) -> tuple[dict[str, Any], list[str]]:
         raise PreflightError("checkpoint resume_contract metadata is malformed")
     else:
         try:
-            verify_resume_contract(cfg, contract)
+            build_change = verify_resume_contract(cfg, contract)
         except Exception as exc:
             raise PreflightError(str(exc)) from exc
+        if build_change:
+            warnings.append(build_change)
 
     output_dir = Path(cfg.output.dir)
     manifest_path = output_dir / cfg.output.run_manifest_filename

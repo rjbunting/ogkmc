@@ -66,26 +66,48 @@ def test_legacy_scientific_checkpoint_is_rejected_before_event_reconciliation(
     assert events.read_bytes() == original
 
 
-def test_modern_checkpoint_rejects_changed_thermochemistry_source(tmp_path, monkeypatch):
+def test_modern_checkpoint_resumes_after_ogkmc_source_change(tmp_path, monkeypatch, caplog):
     # Exercise the real installed-source hashing routine without editing the
     # actual checkout or relying on a package version bump.
     package = tmp_path / "package"
     package.mkdir()
     init = package / "__init__.py"
     init.write_text("")
-    thermo_source = package / "free_energy.py"
-    thermo_source.write_text("SURFACE_VIBRATION_SUBSYSTEM = 'reactive_atoms_v0'\n")
+    site_source = package / "adsorbate.py"
+    site_source.write_text("INDEPENDENT_POSE_REFINEMENT = False\n")
     monkeypatch.setattr(resume_contract_module.ogkmc_package, "__file__", str(init))
     cfg = RunConfig(
         output=OutputCfg(dir=str(tmp_path / "run")),
-        free_energy=FreeEnergyCfg(enabled=True),
+        bond=BondCfg(enabled=True),
+        free_energy=FreeEnergyCfg(enabled=False),
     )
     events = _write_checkpoint(tmp_path, cfg, contract=make_resume_contract(cfg))
-    original = events.read_bytes()
-    thermo_source.write_text("SURFACE_VIBRATION_SUBSYSTEM = 'all_adsorbates_v1'\n")
-    with pytest.raises(ValueError, match=r"_software\.ogkmc_source_sha256"):
-        resolve_run_identity(cfg)
-    assert events.read_bytes() == original
+    site_source.write_text("INDEPENDENT_POSE_REFINEMENT = True\n")
+
+    identity = resolve_run_identity(cfg)
+
+    assert identity.resume_state is not None
+    assert identity.run_id == "scientific-resume-validation"
+    assert not events.read_bytes()
+    assert "Checkpoint was written by a different OGKMC build" in caplog.text
+
+
+def test_resume_after_ogkmc_version_change_checks_external_calculator_version(monkeypatch):
+    cfg = RunConfig()
+    monkeypatch.setattr(resume_contract_module.ogkmc_package, "__version__", "0.1")
+    versions = {"ogkmc": "0.1", "fairchem-core": "2.21.0"}
+    monkeypatch.setattr(
+        resume_contract_module, "_calculator_package_versions", lambda _cfg: dict(versions),
+    )
+    contract = make_resume_contract(cfg)
+    monkeypatch.setattr(resume_contract_module.ogkmc_package, "__version__", "0.2")
+    versions["ogkmc"] = "0.2"
+    assert "different OGKMC build" in resume_contract_module.verify_resume_contract(cfg, contract)
+    assert contract["scientific_config"]["_software"]["calculator_distributions"]["ogkmc"] == "0.1"
+
+    versions["fairchem-core"] = "2.22.0"
+    with pytest.raises(ValueError, match=r"_software\.calculator_distributions\.fairchem-core"):
+        resume_contract_module.verify_resume_contract(cfg, contract)
 
 
 def test_matching_modern_free_energy_and_bond_contract_can_resume(tmp_path):

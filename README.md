@@ -706,10 +706,12 @@ different problems and are useful together.
 
 Resume into the same `output.dir`. OGKMC first verifies that the structure,
 calculator, feed, thermochemistry, and reaction-channel configuration have not
-changed. It compares resolvable calculator files and directories by content and
-also checks the OGKMC source digest and calculator-package versions. Only the
-additional step count, logging controls, and checkpoint lifecycle settings may
-change.
+changed. It compares resolvable calculator files and directories by content
+and checks external calculator-package versions. You can resume after an
+OGKMC update when the checkpoint schema and scientific settings are
+compatible. OGKMC records the current build in new checkpoints and logs the
+build change on resume. The additional step count, logging controls, and
+checkpoint lifecycle settings may change.
 
 Next, OGKMC reconciles the persisted outputs. It removes an uncommitted
 `events.jsonl` tail and atomically removes `kmc.extxyz` frames beyond the

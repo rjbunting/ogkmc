@@ -293,8 +293,10 @@ def test_calculator_probe_uses_an_element_from_alloy_formulas():
 
 
 def test_preflight_validates_checkpoint_contract_and_allows_resume_outputs(
-    tmp_path,
+    tmp_path, monkeypatch,
 ):
+    import ogkmc.io.resume_contract as resume_contract_module
+
     output_dir = tmp_path / "run"
     source_cfg = _valid_config(output_dir)
     contract = make_resume_contract(source_cfg)
@@ -323,6 +325,11 @@ def test_preflight_validates_checkpoint_contract_and_allows_resume_outputs(
 
     assert result["checkpoint"]["mode"] == "resume"
     assert result["checkpoint"]["checkpoint_step"] == 4
+
+    monkeypatch.setattr(resume_contract_module, "_ogkmc_source_digest", lambda: "updated-source")
+    result = preflight_config(resume_cfg)
+    assert result["checkpoint"]["mode"] == "resume"
+    assert any("different OGKMC build" in warning for warning in result["warnings"])
 
     incompatible = deepcopy(resume_cfg)
     incompatible.kmc.temperature_k += 50.0
