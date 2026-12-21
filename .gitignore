@@ -23,3 +23,8 @@ dist/
 /manuscript/
 /output/
 
+# Local Pd(111) NEB study outputs
+/example/pd111_ooh_neb/candidates/
+/example/pd111_ooh_neb/results/
+/example/pd111_ooh_neb/*_results/
+/example/pd111_ooh_neb/*_trials/
