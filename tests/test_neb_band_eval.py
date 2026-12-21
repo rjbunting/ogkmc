@@ -97,6 +97,7 @@ def _run(calculator, band_eval: str, *, frozen: list[int]):
         n_images=3,
         interpolation="linear",
         spring_k=5.0,
+        optimizer="bfgs",
         climb=True,
         frozen_indices=frozen,
         fmax=0.1,

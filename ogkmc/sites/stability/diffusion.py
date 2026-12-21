@@ -118,9 +118,11 @@ from ogkmc.sites.stability.adsorption import (
     AdsorbateDissociationError,
     OptimisationFailedError,
 )
+from ogkmc.sites.stability.transition_energy import check_peak_energy, stored_peak_is_valid
 from ogkmc.sites.stability.neb import (
     make_neb_band,
     neb_optimizer_logfile,
+    neb_refinement_policy,
     project_neb_path,
     resolve_neb_image_count,
     run_neb,
@@ -137,11 +139,11 @@ from ogkmc.core.constants import (
     LATERAL_SHELLS_DEFAULT,
     NL_MULT_DEFAULT,
     NEB_BAND_EVAL,
+    NEB_ENDPOINT_ENERGY_TOLERANCE,
     NEB_IMAGE_SPACING,
     NEB_INTERMEDIATE_ENERGY_TOLERANCE,
     NEB_INTERMEDIATE_MAX_REFINEMENTS,
     NEB_INTERMEDIATE_MINIMUM_PROMINENCE,
-    NEB_INTERMEDIATE_REFINEMENT_POLICY,
     NEB_INTERMEDIATE_CHECK_INTERVAL,
     NEB_INTERMEDIATE_MINIMUM_RECHECK_TOLERANCE,
     NEB_INTERMEDIATE_MINIMUM_MAX_CANDIDATES,
@@ -783,17 +785,17 @@ def _check_ts_validity(
     e_a: float,
     e_b: float,
     e_ts: float,
-    energy_tol: float = 1e-3,
+    energy_tol: float = NEB_ENDPOINT_ENERGY_TOLERANCE,
+    reference_energies: dict[str, float] | None = None,
 ) -> None:
     """Validate the chemistry of the selected diffusion-path image.
 
     Detects failure modes that otherwise propagate silently into the KMC
     rate:
 
-    1. **Energy ordering** — ``E_ts < max(E_a, E_b) − energy_tol`` (eV) means
-       the band is monotonic / reversed and there is no interior saddle. This
-       is accepted with a warning because it is valid for low-barrier or
-       barrierless diffusion and the KMC applies the ``EA_MIN`` floor.
+    1. A peak below the higher endpoint by more than the numerical
+       allowance leaves the search unresolved. An endpoint-like energy
+       is allowed for low-barrier diffusion.
     2. **Migrating-molecule fragmentation** — the bond topology *within*
        the migrating block changed at the TS relative to **both** endpoints.
        (We tolerate matching the topology of either A or B — at the saddle
@@ -803,27 +805,16 @@ def _check_ts_validity(
     Raises
     ------
     TransitionStateInvalidError
-        If any of the above checks fires.
+        Nonfinite energy or invalid connectivity.
+    NEBNotConvergedError
+        The peak falls too far below a starting state.
     """
-    # 1. Energy ordering.
-    if not (np.isfinite(e_ts) and np.isfinite(e_a) and np.isfinite(e_b)):
-        raise TransitionStateInvalidError(
-            f"TS / endpoint energies are not finite (E_a={e_a}, E_b={e_b}, E_ts={e_ts})."
-        )
-    e_max_endpoint = max(float(e_a), float(e_b))
-    if float(e_ts) < e_max_endpoint - float(energy_tol):
-        # No genuine saddle — the path is monotonic or the TS image sits
-        # below both endpoints.  This is physically valid for a barrierless
-        # hop; the KMC will apply the EA_MIN (0.1 eV) floor automatically.
-        # Just warn and continue — do NOT raise.
-        _log.warning(
-            "NEB has no genuine saddle: E_ts=%.4f eV is below "
-            "max(E_a, E_b)=%.4f eV (tol=%.3f). "
-            "The KMC barrier will be floored at EA_MIN.",
-            e_ts,
-            e_max_endpoint,
-            energy_tol,
-        )
+    endpoints = {"A": float(e_a), "B": float(e_b)}
+    endpoints.update(reference_energies or {})
+    check_peak_energy(
+        e_ts, endpoints, tolerance=energy_tol,
+        invalid=TransitionStateInvalidError, unresolved=NEBNotConvergedError,
+    )
 
     # 2. Migrating-molecule connectivity.  Compute intra-mig bonds for
     # A, B and TS using the relevant_indices filter so only bonds involving
@@ -1291,7 +1282,7 @@ def check_diffusion_stability(
     EndpointStabilityError
         An endpoint relaxation broke connectivity or did not converge.
     NEBNotConvergedError
-        NEB band did not reach *fmax* in *max_steps*.
+        NEB did not converge or the peak fell below an endpoint beyond tolerance.
     TransitionStateInvalidError
         TS energy is non-finite or the migrating molecule fragmented.
     """
@@ -1393,7 +1384,7 @@ def check_diffusion_stability(
             else "max_gap_configurable_restore_lowest_fmax_halve_controls_v3"
         ),
         "neb_intermediate_refinement_policy": {
-            "name": NEB_INTERMEDIATE_REFINEMENT_POLICY,
+            "name": neb_refinement_policy(neb_optimizer, neb_optimizer_kwargs),
             "check_interval": neb_intermediate_check_interval,
             "minimum_recheck_tolerance": neb_intermediate_minimum_recheck_tolerance,
             "minimum_max_candidates": neb_intermediate_minimum_max_candidates,
@@ -1503,6 +1494,9 @@ def check_diffusion_stability(
                 },
                 include_properties=cached.get("_cache_match") != "electronic",
             ):
+                if not stored_peak_is_valid(lateral_class):
+                    _discard_lateral_calculation(lateral_class)
+                    raise ValueError("Cached NEB peak fails endpoint energy checks")
                 if thermochemistry_requested and n_lat:
                     spectator_nodes = _lateral_node_order(G, lateral_class, self_a | self_b)
                     try:
@@ -1858,6 +1852,9 @@ def check_diffusion_stability(
         atoms_b_opt,
         calculator=calculator,
         purpose="diffusion NEB",
+        reacting_indices=range(n_slab + n_lat, n_slab + n_lat + n_mig),
+        diffusion=True,
+        nl_mult=nl_mult,
         n_images=resolved_n_images,
         interpolation=str(interpolation),
         spring_k=float(spring_k),
@@ -1942,7 +1939,7 @@ def check_diffusion_stability(
     lateral_class.neb_intermediate_refinement = (
         {
             "performed": True,
-            "policy": NEB_INTERMEDIATE_REFINEMENT_POLICY,
+            "policy": neb_refinement_policy(neb_optimizer, neb_optimizer_kwargs),
             "refinement_count": neb_result.intermediate_refinement_count,
             "max_refinements": neb_result.intermediate_max_refinements,
             "trigger": neb_result.intermediate_trigger,
@@ -2013,6 +2010,12 @@ def check_diffusion_stability(
         if neb_result.refinement_final_energy is not None
         else E_b
     )
+    references = {}
+    if neb_result.intermediate_refinement_performed:
+        references = {"original_A": E_a, "original_B": E_b}
+    if neb_result.path_energies is not None:
+        references["band_start"] = neb_result.path_energies[0]
+        references["band_end"] = neb_result.path_energies[-1]
     _check_ts_validity(
         atoms_ts,
         validation_initial,
@@ -2023,6 +2026,7 @@ def check_diffusion_stability(
         nl_mult=nl_mult,
         e_a=validation_initial_energy,
         e_b=validation_final_energy,
+        reference_energies=references,
         e_ts=E_ts,
     )
 

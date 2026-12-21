@@ -183,6 +183,7 @@ def test_composite_direct_event_control_exception_survives_neb_boundary(monkeypa
             n_images=3,
             interpolation="linear",
             spring_k=0.1,
+            optimizer="bfgs",
             climb=False,
             frozen_indices=None,
             fmax=0.05,

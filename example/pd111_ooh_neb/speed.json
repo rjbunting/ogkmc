@@ -1,0 +1,643 @@
+{
+  "bond_ooh_other": {
+    "input": "ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest",
+      "bond_precon": true,
+      "alpha": 9.0,
+      "active_fraction": 0.32,
+      "maxstep": 0.085
+    },
+    "reference": "ooh_other"
+  },
+  "bond_mix_cold": {
+    "input": "bare_pair",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 9.0,
+      "maxstep": 0.085,
+      "switch_force": 0.35,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "bond_precon": true,
+      "active_fraction": 0.32
+    },
+    "reference": "mix_cold",
+    "budget": 280
+  },
+  "bond_mix_lat": {
+    "input": "bond_iso30_lat1_local",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 9.0,
+      "maxstep": 0.085,
+      "switch_force": 0.35,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "bond_precon": true,
+      "active_fraction": 0.32
+    },
+    "reference": "mix_lat",
+    "budget": 280
+  },
+  "bond_oo_pair": {
+    "input": "oo_pair",
+    "reaction": "O+O",
+    "source": "bond/(O)+(O)~O=O-fb9cfe82adfec5d6/bond_iso19_lat0",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest",
+      "bond_precon": true,
+      "alpha": 9.0,
+      "active_fraction": 0.32,
+      "maxstep": 0.085
+    },
+    "reference": "oo_pair"
+  },
+  "bond_heldout": {
+    "input": "heldout",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 9.0,
+      "maxstep": 0.085,
+      "switch_force": 0.4,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "bond_precon": true,
+      "active_fraction": 0.32
+    },
+    "reference": "heldout",
+    "budget": 280
+  },
+  "bond_dense_motion": {
+    "input": "dense_motion",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 9.0,
+      "maxstep": 0.085,
+      "switch_force": 0.5,
+      "spring": 3.0,
+      "images": 3,
+      "start_climbing": true,
+      "steps": 40,
+      "dynamic": true,
+      "scope": "highest",
+      "keep_stationary_peak": true,
+      "bond_precon": true,
+      "active_fraction": 0.32
+    },
+    "reference": "dense_motion",
+    "budget": 280
+  },
+  "active_mix_cold": {
+    "input": "bare_pair",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.35,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "active_fraction": 0.4
+    },
+    "reference": "mix_cold",
+    "budget": 280
+  },
+  "active_mix_lat": {
+    "input": "bond_iso30_lat1_local",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.35,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "active_fraction": 0.4
+    },
+    "reference": "mix_lat",
+    "budget": 280
+  },
+  "active_oo_pair": {
+    "input": "oo_pair",
+    "reaction": "O+O",
+    "source": "bond/(O)+(O)~O=O-fb9cfe82adfec5d6/bond_iso19_lat0",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest",
+      "active_fraction": 0.4
+    },
+    "reference": "oo_pair"
+  },
+  "active_heldout": {
+    "input": "heldout",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.4,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "active_fraction": 0.4
+    },
+    "reference": "heldout",
+    "budget": 280
+  },
+  "gentle_dense_motion": {
+    "input": "dense_motion",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 40.0,
+      "maxstep": 0.04,
+      "switch_force": 0.5,
+      "spring": 3.0,
+      "images": 3,
+      "start_climbing": true,
+      "steps": 40,
+      "dynamic": true,
+      "scope": "highest",
+      "keep_stationary_peak": true,
+      "active_fraction": 0.3,
+      "verify_mesh": true
+    },
+    "reference": "dense_motion",
+    "budget": 280
+  },
+  "stiff_ooh_other": {
+    "input": "ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest",
+      "spring": 6.0,
+      "alpha": 12.0,
+      "maxstep": 0.085,
+      "bond_precon": true,
+      "active_fraction": 0.28
+    },
+    "reference": "ooh_other"
+  },
+  "side_ooh_other": {
+    "input": "side_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest"
+    },
+    "reference": "ooh_other"
+  },
+  "side_fast_ooh_other": {
+    "input": "side_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest",
+      "active_fraction": 0.15,
+      "bond_precon": true,
+      "alpha": 12.0,
+      "switch_force": 0.65
+    },
+    "reference": "ooh_other"
+  },
+  "early_mix_cold": {
+    "input": "bare_pair",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.7,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "active_fraction": 0.18,
+      "keep_stationary_peak": true
+    },
+    "reference": "mix_cold",
+    "budget": 280
+  },
+  "early_oo_pair": {
+    "input": "oo_pair",
+    "reaction": "O+O",
+    "source": "bond/(O)+(O)~O=O-fb9cfe82adfec5d6/bond_iso19_lat0",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest",
+      "switch_force": 0.7,
+      "active_fraction": 0.18,
+      "keep_stationary_peak": true
+    },
+    "reference": "oo_pair"
+  },
+  "early_mix_lat": {
+    "input": "bond_iso30_lat1_local",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.7,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "active_fraction": 0.18,
+      "keep_stationary_peak": true
+    },
+    "reference": "mix_lat",
+    "budget": 280
+  },
+  "early_heldout": {
+    "input": "heldout",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.7,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "active_fraction": 0.18,
+      "keep_stationary_peak": true
+    },
+    "reference": "heldout",
+    "budget": 280
+  },
+  "early_auto": {
+    "input": "bare_seed",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.7,
+      "spring": 3.0,
+      "steps": 60,
+      "retry": true,
+      "refine_on_retry": false,
+      "scope": "highest",
+      "active_fraction": 0.18,
+      "keep_stationary_peak": true
+    },
+    "reference": "auto",
+    "budget": 280
+  },
+  "long_ooh_other": {
+    "input": "side_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 12.0,
+      "maxstep": 0.085,
+      "switch_force": 0.62,
+      "active_fraction": 0.18,
+      "bond_precon": true,
+      "images": 5,
+      "refine_on_retry": false
+    },
+    "reference": "ooh_other"
+  },
+  "settle_ooh_other": {
+    "input": "side_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.5,
+      "active_fraction": 0.18,
+      "bond_precon": false,
+      "refine_on_retry": false
+    },
+    "reference": "ooh_other"
+  },
+  "persist_ooh_other": {
+    "input": "side_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 95,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.5,
+      "active_fraction": 0.18,
+      "bond_precon": false,
+      "refine_on_retry": false
+    },
+    "reference": "ooh_other"
+  },
+  "mild_ooh_other": {
+    "input": "side_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 95,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 14.0,
+      "maxstep": 0.1,
+      "switch_force": 0.4,
+      "active_fraction": 0.18,
+      "bond_precon": false,
+      "refine_on_retry": false,
+      "spring": 2.0
+    },
+    "reference": "ooh_other"
+  },
+  "steady_ooh_other": {
+    "input": "side_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 95,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.35,
+      "active_fraction": 0.0,
+      "bond_precon": false,
+      "refine_on_retry": false
+    },
+    "reference": "ooh_other"
+  },
+  "firm_ooh_other": {
+    "input": "side_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 95,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 16.0,
+      "maxstep": 0.1,
+      "switch_force": 0.45,
+      "active_fraction": 0.25,
+      "bond_precon": false,
+      "refine_on_retry": false,
+      "spring": 5.0
+    },
+    "reference": "ooh_other"
+  },
+  "arc_ooh_other": {
+    "input": "bend_60",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 95,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.5,
+      "active_fraction": 0.18,
+      "bond_precon": false,
+      "refine_on_retry": false
+    },
+    "reference": "ooh_other"
+  },
+  "arc_bond_ooh_other": {
+    "input": "bend_60",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 95,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 12.0,
+      "maxstep": 0.1,
+      "switch_force": 0.5,
+      "active_fraction": 0.18,
+      "bond_precon": true,
+      "refine_on_retry": false
+    },
+    "reference": "ooh_other"
+  },
+  "arc_soft_ooh_other": {
+    "input": "bend_85",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 95,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 16.0,
+      "maxstep": 0.1,
+      "switch_force": 0.35,
+      "active_fraction": 0.1,
+      "bond_precon": false,
+      "refine_on_retry": false
+    },
+    "reference": "ooh_other"
+  },
+  "bridge_ooh_other": {
+    "input": "bridge_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 95,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 12.0,
+      "maxstep": 0.1,
+      "switch_force": 0.5,
+      "active_fraction": 0.18,
+      "bond_precon": true,
+      "refine_on_retry": false
+    },
+    "reference": "ooh_other"
+  },
+  "hollow_ooh_other": {
+    "input": "hollow_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 95,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 12.0,
+      "maxstep": 0.1,
+      "switch_force": 0.5,
+      "active_fraction": 0.18,
+      "bond_precon": true,
+      "refine_on_retry": false
+    },
+    "reference": "ooh_other"
+  },
+  "hollow_soft_ooh_other": {
+    "input": "hollow_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 95,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.4,
+      "active_fraction": 0.0,
+      "bond_precon": false,
+      "refine_on_retry": false
+    },
+    "reference": "ooh_other"
+  },
+  "transfer_ooh_other": {
+    "input": "transfer_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 9.0,
+      "maxstep": 0.085,
+      "switch_force": 0.35,
+      "active_fraction": 0.32,
+      "bond_precon": true
+    },
+    "reference": "ooh_other"
+  },
+  "rigid_ooh_other": {
+    "input": "rigid_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 9.0,
+      "maxstep": 0.085,
+      "switch_force": 0.35,
+      "active_fraction": 0.32,
+      "bond_precon": true
+    },
+    "reference": "ooh_other"
+  },
+  "rigid_dense_ooh_other": {
+    "input": "rigid_dense_ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 9.0,
+      "maxstep": 0.085,
+      "switch_force": 0.35,
+      "active_fraction": 0.32,
+      "bond_precon": true
+    },
+    "reference": "ooh_other"
+  }
+}

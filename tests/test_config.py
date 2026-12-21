@@ -57,6 +57,47 @@ calculator:
 """
 
 
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ("  neb_optimizer_kwargs: {dt: 0.1}", "unsupported anchored argument"),
+        ("  neb_optimizer_kwargs: {band_optimizer: bad}", "band_optimizer"),
+        ("  neb_optimizer_kwargs: {bond_precon: 1}", "must be boolean"),
+        ("  neb_optimizer_kwargs: {band_optimizer: fire, bond_precon: true}", "incompatible"),
+        ("  neb_optimizer_kwargs: {downhill_optimizer: []}", "downhill_optimizer"),
+        ("  neb_optimizer_kwargs: {workflow: unknown}", "workflow"),
+        ("  neb_optimizer_kwargs: {workflow: connect, band_optimizer: fire}", "workflow"),
+        ("  neb_climb_optimizer_kwargs: {band_optimizer: fire}", "identical"),
+        ("  neb_climb_optimizer: fire", "both ordinary and climbing"),
+        ("  neb_band_eval: batched", "images evaluation"),
+        ("  neb_intermediate_minimum_prominence: 0", "minimum_prominence"),
+        ("  neb_method: aseneb", "improvedtangent"),
+        ("diffusion: {enabled: true, climb: false}", "diffusion.climb"),
+        ("bond: {enabled: true, neb_climb: false}", "bond.neb_climb"),
+    ],
+)
+def test_invalid_anchored_config_fails_before_loading_model(tmp_path, extra, message):
+    pytest.importorskip("yaml")
+    cfg = YAML_OK + "optimization:\n  neb_optimizer: anchored\n"
+    assert load_config(_write(tmp_path, cfg)).optimization.neb_optimizer == "anchored"
+    with pytest.raises(ConfigError, match=message):
+        load_config(_write(tmp_path, cfg + extra + "\n"))
+
+
+def test_anchored_solver_options(tmp_path):
+    pytest.importorskip("yaml")
+    cfg = load_config(_write(tmp_path, YAML_OK + """optimization:
+  neb_optimizer: anchored
+  neb_optimizer_kwargs:
+    band_optimizer: sd
+    downhill_optimizer: spectral
+"""))
+    assert cfg.optimization.neb_optimizer_kwargs == {
+        "band_optimizer": "sd",
+        "downhill_optimizer": "spectral",
+    }
+
+
 def test_load_yaml_ok(tmp_path):
     pytest.importorskip("yaml")
     p = _write(tmp_path, YAML_OK)
@@ -85,7 +126,10 @@ def test_load_yaml_ok(tmp_path):
     assert cfg.output.calculation_cache_lookup_enabled is False
     assert cfg.output.isaac_export_enabled is False
     assert cfg.optimization.optimizer == "lbfgs"
-    assert cfg.optimization.neb_optimizer == "bfgs"
+    assert cfg.optimization.neb_optimizer == "anchored"
+    assert cfg.optimization.neb_optimizer_kwargs == {}
+    assert cfg.optimization.neb_climb_optimizer is None
+    assert cfg.optimization.neb_band_eval == "images"
     assert cfg.optimization.neb_method == "improvedtangent"
     assert cfg.optimization.neb_geometry_guard_multiplier == pytest.approx(3.0)
     assert cfg.optimization.neb_intermediate_stagnation_steps == 100
@@ -486,7 +530,7 @@ def test_all_options_template_lists_every_shared_constant():
         ("100", (1, 0, 0), 6.0, 10.0),
     ],
 )
-def test_h2_oxidation_pd_uma_examples_have_expected_size_and_are_batched(
+def test_h2_oxidation_pd_uma_examples_have_expected_size_and_neb_settings(
     facet,
     miller_index,
     min_slab_size,
@@ -531,7 +575,14 @@ def test_h2_oxidation_pd_uma_examples_have_expected_size_and_are_batched(
     assert cfg.calculator.gpu_device_arg == (
         "predict_unit.factory_kwargs.device"
     )
-    assert cfg.optimization.neb_band_eval == "batched"
+    if facet == "111":
+        assert cfg.optimization.neb_optimizer == "anchored"
+        assert cfg.optimization.neb_optimizer_kwargs == {}
+        assert cfg.optimization.neb_band_eval == "images"
+        assert cfg.optimization.neb_climb_optimizer is None
+        assert not cfg.kmc.lateral_interactions
+    else:
+        assert cfg.optimization.neb_band_eval == "batched"
     assert cfg.optimization.neb_method == "improvedtangent"
 
 

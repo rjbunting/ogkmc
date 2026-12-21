@@ -102,7 +102,7 @@ from ogkmc.core.pbc import (
 from ogkmc.core.atom_metadata import (
     apply_atom_metadata, atom_metadata, atom_metadata_key, physical_node_match,
 )
-from ogkmc.io.calculators import CalculatorConfigError, acquire_calculator
+from ogkmc.io.calculators import CalculatorConfigError, acquire_calculator, screen_independent
 from ogkmc.sites.anchors import (
     ANCHOR_K_MAX_BY_ELEMENT,
     find_anchor_sites,
@@ -2510,23 +2510,16 @@ def prune_unstable_adsorbate_sites(
             f"max_steps/stage={max_steps}"
         )
 
-    for ms in adsorbate_sites:
-        # First, build the initial tagged structure and its node-to-atom map.
+    def evaluate(ms):
+        # This phase only reads the surface. All graph updates below run
+        # serially, after a parallel batch has relinquished its leases.
         try:
             atoms_init, n_slab, n_ads, node_to_ase = _build_pruning_atoms(
                 G, ms, react_sym, frozen_indices=frozen_indices,
                 reactant_atoms=reactant.atoms,
             )
         except Exception as exc:
-            _log.warning(
-                "prune_unstable_adsorbate_sites: iso_class=%d build failed (%s) "
-                "— keeping.", ms.iso_class, exc,
-            )
-            if verbose:
-                print(f"  ? iso={ms.iso_class}: build failed ({exc}) — kept")
-            stable.append(ms)
-            continue
-
+            return None, exc
         intended_edges = _intended_adsorbate_edges(
             ms, reactant, n_slab, node_to_ase
         )
@@ -2577,8 +2570,28 @@ def prune_unstable_adsorbate_sites(
                     forces=forces,
                 )
         except Exception as exc:
+            return (atoms_init, optimization_stage, rigid_max_force, rigid_steps), exc
+        return (
+            atoms_init, n_slab, n_ads, node_to_ase, intended_edges, rigid_max_force,
+            rigid_steps, atoms_opt, max_force, E,
+        ), None
+
+    outcomes = screen_independent(calculator, evaluate, adsorbate_sites)
+    for ms, (data, exc) in zip(adsorbate_sites, outcomes, strict=True):
+        if data is None:
+            _log.warning(
+                "prune_unstable_adsorbate_sites: iso_class=%d build failed (%s) "
+                "— keeping.", ms.iso_class, exc,
+            )
+            if verbose:
+                print(f"  ? iso={ms.iso_class}: build failed ({exc}) — kept")
+            stable.append(ms)
+            continue
+
+        if exc is not None:
+            atoms_init, optimization_stage, rigid_max_force, rigid_steps = data
             if isinstance(exc, CalculatorConfigError):
-                raise
+                raise exc
             failed_atoms = (
                 exc.atoms
                 if isinstance(exc, StructureOptimisationError)
@@ -2630,11 +2643,15 @@ def prune_unstable_adsorbate_sites(
             # Backend/I/O errors do not establish instability. Preserve the
             # failed geometry above, then let runtime expansion retry or abort.
             if not did_not_converge:
-                raise
+                raise exc
             n_pruned += 1
             _remove_iso_class_nodes(G, ms)
             continue
 
+        (
+            atoms_init, n_slab, n_ads, node_to_ase, intended_edges, rigid_max_force,
+            rigid_steps, atoms_opt, max_force, E,
+        ) = data
         assert rigid_max_force is not None
         assert rigid_steps is not None
 
@@ -2965,7 +2982,8 @@ def find_adsorbate_sites(
         Gas-phase molecule.  ``len(reactant.atoms) >= 2`` is required.
     bond_tolerance : float
         Allowed Å deviation between any surface anchor-pair distance and the
-        corresponding intramolecular distance.  Default 0.4 Å.
+        corresponding intramolecular distance. Default 1.6 Å. This affects
+        candidate enumeration only. Relaxed bonds use the graph cutoff.
     n_shells_anchor : int or None
         Shell depth for reducing single-atom sites into iso-classes (used to
         seed the *first* anchor of each subset).  ``None`` picks

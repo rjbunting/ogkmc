@@ -1,0 +1,130 @@
+{
+  "cold_flanks": {
+    "input": "cold_flanks",
+    "budget": 280,
+    "reaction": "O2+H",
+    "settings": {
+      "switch_force": 0.5,
+      "steps": 45,
+      "retry": true,
+      "refine_on_retry": false,
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "active_fraction": 0.18,
+      "reuse_points": true,
+      "peak_recovery": true
+    }
+  },
+  "same_mesh": {
+    "input": "same_mesh",
+    "budget": 280,
+    "reaction": "O2+H",
+    "settings": {
+      "switch_force": 0.5,
+      "steps": 45,
+      "start_climbing": true,
+      "retry": true,
+      "refine_on_retry": false,
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "active_fraction": 0.18,
+      "reuse_points": true,
+      "peak_recovery": true
+    },
+    "initial_springs": [
+      3.0,
+      3.0,
+      9.0,
+      9.0,
+      9.0,
+      3.0
+    ]
+  },
+  "neighbor_anchors": {
+    "input": "neighbor_anchors",
+    "budget": 280,
+    "reaction": "O2+H",
+    "settings": {
+      "switch_force": 0.5,
+      "steps": 45,
+      "start_climbing": true,
+      "retry": true,
+      "refine_on_retry": false,
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "active_fraction": 0.18,
+      "reuse_points": true,
+      "peak_recovery": true
+    },
+    "initial_springs": [
+      3.0,
+      3.0,
+      9.0,
+      9.0,
+      9.0,
+      3.0
+    ]
+  },
+  "neighbor_cold": {
+    "input": "neighbor_cold",
+    "budget": 280,
+    "reaction": "O2+H",
+    "settings": {
+      "switch_force": 0.5,
+      "steps": 45,
+      "retry": true,
+      "refine_on_retry": false,
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "active_fraction": 0.18,
+      "reuse_points": true,
+      "peak_recovery": true
+    }
+  },
+  "updated_product": {
+    "input": "updated_product",
+    "budget": 280,
+    "reaction": "O2+H",
+    "settings": {
+      "switch_force": 0.5,
+      "steps": 45,
+      "start_climbing": true,
+      "retry": true,
+      "refine_on_retry": false,
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "active_fraction": 0.18,
+      "reuse_points": true,
+      "peak_recovery": true
+    },
+    "initial_springs": [
+      3.0,
+      3.0,
+      3.0,
+      3.0
+    ]
+  },
+  "neighbor_product": {
+    "input": "neighbor_product",
+    "budget": 280,
+    "reaction": "O2+H",
+    "settings": {
+      "switch_force": 0.5,
+      "steps": 45,
+      "start_climbing": true,
+      "retry": true,
+      "refine_on_retry": false,
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "active_fraction": 0.18,
+      "reuse_points": true,
+      "peak_recovery": true
+    },
+    "initial_springs": [
+      3.0,
+      3.0,
+      3.0,
+      3.0
+    ]
+  }
+}

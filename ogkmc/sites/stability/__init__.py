@@ -6,6 +6,13 @@ from importlib import import_module
 from typing import Any
 
 _EXPORTS = {
+    "Connection": "ogkmc.sites.stability.connection",
+    "DownhillPath": "ogkmc.sites.stability.connection",
+    "connect_minima": "ogkmc.sites.stability.connection",
+    "BandSettings": "ogkmc.sites.stability.anchored",
+    "run_anchored_neb": "ogkmc.sites.stability.anchored",
+    "seed_neb_from_descent": "ogkmc.sites.stability.anchored",
+    "seed_neb_peak": "ogkmc.sites.stability.anchored",
     "AdsorbateDissociationError": "ogkmc.sites.stability.adsorption",
     "OptimisationFailedError": "ogkmc.sites.stability.adsorption",
     "SiteStabilityError": "ogkmc.sites.stability.adsorption",
@@ -34,6 +41,13 @@ _EXPORTS = {
 }
 
 __all__ = [
+    "Connection",
+    "DownhillPath",
+    "connect_minima",
+    "BandSettings",
+    "run_anchored_neb",
+    "seed_neb_from_descent",
+    "seed_neb_peak",
     "AdsorbateDissociationError",
     "OptimisationFailedError",
     "SiteStabilityError",

@@ -85,7 +85,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Mapping
 import networkx as nx
 from networkx.algorithms import isomorphism
 
-from ogkmc.io.calculators import acquire_calculator
+from ogkmc.io.calculators import acquire_calculator, parallel_screening_enabled, screen_independent
 from ogkmc.core.pbc import full_pbc_for_cell
 from ogkmc.core.atom_metadata import apply_atom_metadata, atom_metadata_key
 from ogkmc.sites.adsorbate import (
@@ -309,7 +309,7 @@ class BondReactionLateral:
     #: These separate components identify the state to which each mode list
     #: belongs; vib_indices_c refers only to the remaining surface.
     thermochemistry_c_components: dict[str, Any] = field(default_factory=dict)
-    #: Accepted endpoint-like/below-endpoint NEB energy, retained in reaction
+    #: Accepted endpoint-like NEB energy, retained in reaction
     #: output and calculation caches without replacing the raw energies.
     ts_energy_diagnostic: dict[str, Any] | None = None
     if TYPE_CHECKING:
@@ -2192,6 +2192,17 @@ def prune_unstable_bond_sites(
         viable = (relaxed == intended)
         cache[key] = viable
         return viable
+
+    if parallel_screening_enabled(calculator):
+        # Several distinct product placements may share one identical pair.
+        # Submit each unordered pair once, retaining the first diagnostic ID.
+        pairs: dict[frozenset, tuple[Any, ...]] = {}
+        for brs in bond_sites:
+            if brs.members:
+                sa, ma, sb, mb, _, _ = brs.members[0]
+                key = frozenset({_placement_id(sa, ma), _placement_id(sb, mb)})
+                pairs.setdefault(key, (sa, ma, sb, mb, brs.iso_class))
+        screen_independent(calculator, lambda args: _check_pair(*args), pairs.values())
 
     survivors: list[BondReactionSite] = []
     for brs in bond_sites:

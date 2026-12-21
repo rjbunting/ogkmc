@@ -9,10 +9,10 @@ from typing import Any
 from ase.optimize import BFGS, FIRE, LBFGS, MDMin
 
 DEFAULT_OPTIMIZER = "lbfgs"
-DEFAULT_NEB_OPTIMIZER = "bfgs"
+DEFAULT_NEB_OPTIMIZER = "anchored"
 
 REGULAR_OPTIMIZERS = frozenset({"lbfgs", "bfgs", "fire", "mdmin"})
-NEB_OPTIMIZERS = frozenset({"bfgs", "fire", "mdmin"})
+NEB_OPTIMIZERS = frozenset({"bfgs", "fire", "mdmin", "anchored"})
 
 _OPTIMIZER_CLASSES = {
     "lbfgs": LBFGS,
@@ -95,6 +95,29 @@ def normalize_optimizer_kwargs(
     if not all(isinstance(key, str) and key for key in value):
         raise ValueError(f"{setting} keys must be non-empty strings")
 
+    if optimizer_name == "anchored":
+        if "workflow" in value:
+            if value["workflow"] != "connect" or len(value) != 1:
+                raise ValueError(
+                    f"{setting}.workflow must be 'connect' without other anchored options"
+                )
+            return dict(value)
+        options = {
+            "band_optimizer": ("anderson", "fire", "sd", "spectral"),
+            "downhill_optimizer": ("fire", "spectral"),
+        }
+        for key, option in value.items():
+            if key == "bond_precon":
+                if not isinstance(option, bool):
+                    raise ValueError(f"{setting}.bond_precon must be boolean")
+                if option and value.get("band_optimizer") == "fire":
+                    raise ValueError(f"{setting}.bond_precon is incompatible with FIRE")
+                continue
+            if key not in options:
+                raise ValueError(f"{setting} has unsupported anchored argument {key!r}")
+            if not isinstance(option, str) or option not in options[key]:
+                raise ValueError(f"{setting}.{key} must be one of {', '.join(options[key])}")
+        return dict(value)
     accepted = _accepted_optimizer_kwargs(_OPTIMIZER_CLASSES[optimizer_name])
     managed = sorted(set(value) & _MANAGED_OPTIMIZER_KWARGS)
     if managed:

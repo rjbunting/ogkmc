@@ -1,0 +1,100 @@
+{
+  "h_hop": {
+    "source": "diffusion/(H)-6e22bc4d0ecdf92a/diff_iso1_lat1",
+    "energies_ev": {
+      "state_a": -445.98122673457635,
+      "state_b": -446.4398799034854,
+      "transition_raw": -445.98278905070123,
+      "transition_eff": -445.88122673457633
+    },
+    "barriers_ev": {
+      "forward_raw": -0.0015623161248754514,
+      "forward_kmc": 0.10000000000002274,
+      "reverse_raw": 0.4570908527841766,
+      "reverse_kmc": 0.5586531689090748,
+      "ea_min_floor": 0.1
+    }
+  },
+  "oxygen_hop_h": {
+    "source": "diffusion/O=O-a41af84d453ceaad/diff_iso15_lat1",
+    "energies_ev": {
+      "state_a": -452.3932002744198,
+      "state_b": -452.39851089790955,
+      "transition_raw": -452.36990187203753,
+      "transition_eff": -452.2932002744198
+    },
+    "barriers_ev": {
+      "forward_raw": 0.02329840238229508,
+      "forward_kmc": 0.10000000000002274,
+      "reverse_raw": 0.02860902587201508,
+      "reverse_kmc": 0.10531062348974274,
+      "ea_min_floor": 0.1
+    }
+  },
+  "oxygen_hop": {
+    "source": "diffusion/O=O-a41af84d453ceaad/diff_iso13_lat0",
+    "energies_ev": {
+      "state_a": -448.0299177300277,
+      "state_b": -448.63409731053,
+      "transition_raw": -447.9022566535014,
+      "transition_eff": -447.9022566535014
+    },
+    "barriers_ev": {
+      "forward_raw": 0.12766107652629444,
+      "forward_kmc": 0.12766107652629444,
+      "reverse_raw": 0.7318406570286129,
+      "reverse_kmc": 0.7318406570286129,
+      "ea_min_floor": 0.1
+    },
+    "max_endpoint_shifts_A": [
+      0.0,
+      0.8022094143026244
+    ]
+  },
+  "oo_pair": {
+    "source": "bond/(O)+(O)~O=O-fb9cfe82adfec5d6/bond_iso19_lat0",
+    "energies_ev": {
+      "state_ab": -449.77689168235844,
+      "state_c": -448.68867259137255,
+      "state_c_precursor": null,
+      "state_c_gas_reference": null,
+      "gas_molecule": null,
+      "transition_raw": -447.99294973333946,
+      "transition_eff": -447.99294973333946
+    },
+    "barriers_ev": {
+      "couple_raw": 1.7839419490189812,
+      "couple_kmc": 1.7839419490189812,
+      "dissoc_raw": 0.6957228580330934,
+      "dissoc_kmc": 0.6957228580330934,
+      "ea_min_floor": 0.1
+    },
+    "max_endpoint_shifts_A": [
+      0.0,
+      0.8473569281418057
+    ]
+  },
+  "ooh_other": {
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "energies_ev": {
+      "state_ab": -455.5132631777253,
+      "state_c": -456.1827461119383,
+      "state_c_precursor": null,
+      "state_c_gas_reference": null,
+      "gas_molecule": null,
+      "transition_raw": -455.58054537503943,
+      "transition_eff": -455.4132631777253
+    },
+    "barriers_ev": {
+      "couple_raw": -0.067282197314114,
+      "couple_kmc": 0.10000000000002274,
+      "dissoc_raw": 0.6022007368988511,
+      "dissoc_kmc": 0.7694829342129879,
+      "ea_min_floor": 0.1
+    },
+    "max_endpoint_shifts_A": [
+      2.6876636955402695,
+      3.7135468564434997
+    ]
+  }
+}

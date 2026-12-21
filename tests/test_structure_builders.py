@@ -152,7 +152,8 @@ def test_surface_tiling_uses_shortest_in_plane_basis(monkeypatch, facet, shear):
     )
 
 
-def test_skew_pd111_o_sites_are_local_and_connectivity_consistent():
+@pytest.mark.parametrize("tolerance", [0.4, 1.6])
+def test_skew_pd111_o_sites_are_local_and_connectivity_consistent(tolerance):
     cfg, atoms = _build_pd_example_surface("111")
     constants = cfg.constants
     structure = cfg.structure
@@ -171,6 +172,7 @@ def test_skew_pd111_o_sites_are_local_and_connectivity_consistent():
     )
     reactant = build_reactant("[O]", add_hydrogens=False, relax=False)
     site_kwargs = configured_adsorbate_site_kwargs(cfg)
+    site_kwargs["bond_tolerance"] = tolerance
     site_kwargs["prune_stable_only"] = False
     sites = find_adsorbate_sites(
         graph,
@@ -194,8 +196,7 @@ def test_skew_pd111_o_sites_are_local_and_connectivity_consistent():
         for site in sites
     )
 
-    # Multi-atom iso-reduction must retain the two distinct hollow--bridge
-    # O2 coordination graphs before any potential-based pruning is run.
+    # The wider search adds two hollow--bridge pairs before geometry checks.
     o2_reactant = build_reactant("O=O", add_hydrogens=False, relax=False)
     o2_sites = find_adsorbate_sites(
         graph,
@@ -209,7 +210,7 @@ def test_skew_pd111_o_sites_are_local_and_connectivity_consistent():
         for site in o2_sites
         if all(clique is not None for clique in site.atom_cliques)
     )
-    assert full_coordination_sizes[(2, 3)] == 2
+    assert full_coordination_sizes[(2, 3)] == (2 if tolerance == 0.4 else 4)
     assert {
         graph.nodes[node_id]["reactant_orbit"]
         for site in o2_sites
@@ -256,8 +257,9 @@ def test_skew_pd111_o_sites_are_local_and_connectivity_consistent():
             ) is None
             valid_members_by_coordination[coordination] += 1
 
-    assert sum(valid_members_by_coordination.values()) == 1050
-    assert valid_members_by_coordination[(1, 2)] == 300
+    assert sum(valid_members_by_coordination.values()) == (1050 if tolerance == 0.4 else 1800)
+    assert valid_members_by_coordination[(1, 2)] == (300 if tolerance == 0.4 else 600)
+    assert valid_members_by_coordination[(1, 3)] == (0 if tolerance == 0.4 else 300)
     assert valid_members_by_coordination[(2, 2)] == 300
     assert valid_members_by_coordination[(2, 3)] == 300
 
@@ -286,3 +288,25 @@ def test_optimisation_requires_an_explicit_or_attached_calculator():
     relaxed = optimise_structure(atoms, calculator=None, verbose=False)
 
     assert isinstance(relaxed.calc, EMT)
+
+
+def test_pd111_in_plane_repeats_are_removed_before_rounding_slab_size(monkeypatch):
+    import ogkmc.structure.slab as slab_module
+
+    # Depending on pymatgen, SlabGenerator may supply a nonprimitive slab.
+    repeated = fcc111("Pd", size=(2, 2, 4), a=3.89, vacuum=12.0, periodic=True)
+    pmg = slab_module.AseAtomsAdaptor.get_structure(repeated)
+
+    class RepeatedSlabGenerator:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get_slabs(self):
+            return [pmg]
+
+    monkeypatch.setattr(slab_module, "SlabGenerator", RepeatedSlabGenerator)
+    _, atoms = _build_pd_example_surface("111")
+    assert len(atoms) == 100
+    assert len(atoms.info["frozen_indices"]) == 50
+    np.testing.assert_allclose(atoms.cell.lengths()[:2], 5 * 3.89 / np.sqrt(2))
+    np.testing.assert_allclose(atoms.cell[2], repeated.cell[2])

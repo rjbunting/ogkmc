@@ -127,9 +127,11 @@ from ogkmc.sites.stability.adsorption import (
     _check_intended_coordination_stable,
     _bond_set,
 )
+from ogkmc.sites.stability.transition_energy import check_peak_energy, stored_peak_is_valid
 from ogkmc.sites.stability.neb import (
     make_neb_band,
     neb_optimizer_logfile,
+    neb_refinement_policy,
     project_neb_path,
     resolve_neb_image_count,
     run_neb,
@@ -148,11 +150,11 @@ from ogkmc.core.constants import (
     LATERAL_SHELLS_DEFAULT,
     NL_MULT_DEFAULT,
     NEB_BAND_EVAL,
+    NEB_ENDPOINT_ENERGY_TOLERANCE,
     NEB_IMAGE_SPACING,
     NEB_INTERMEDIATE_ENERGY_TOLERANCE,
     NEB_INTERMEDIATE_MAX_REFINEMENTS,
     NEB_INTERMEDIATE_MINIMUM_PROMINENCE,
-    NEB_INTERMEDIATE_REFINEMENT_POLICY,
     NEB_INTERMEDIATE_CHECK_INTERVAL,
     NEB_INTERMEDIATE_MINIMUM_RECHECK_TOLERANCE,
     NEB_INTERMEDIATE_MINIMUM_MAX_CANDIDATES,
@@ -1635,8 +1637,9 @@ def _relax_gas_precursor(
     n_lat: int,
     n_react: int,
     verbose: bool,
+    relax_free_endpoint: bool = False,
 ) -> tuple[Atoms, float, dict[str, Any]]:
-    """Relax an intact adsorbed gas precursor with its environment fixed."""
+    """Pre-relax the molecule, then optionally converge all mobile endpoint atoms."""
     from ogkmc.structure import StructureOptimisationError, optimise_structure
 
     gas_atoms = getattr(gas_reactant, "atoms", None)
@@ -1659,6 +1662,7 @@ def _relax_gas_precursor(
         relax_seed.set_constraint([*relax_seed.constraints, FixAtoms(indices=environment)])
 
     atoms_opt: Atoms | None = None
+    relaxed_environment = False
     try:
         with acquire_calculator(
             calculator,
@@ -1673,6 +1677,21 @@ def _relax_gas_precursor(
                 optimizer_kwargs=optimizer_kwargs,
                 verbose=verbose,
             )
+            # A converged molecule can still exert a force on mobile surface
+            # atoms. Use exactly the same constraints as the band for this
+            # check. Validate bond lengths and desorption on the final pose.
+            atoms_opt.set_constraint(atoms_seed.constraints)
+            if relax_free_endpoint and np.linalg.norm(atoms_opt.get_forces(), axis=1).max() > fmax:
+                atoms_opt = optimise_structure(
+                    atoms_opt,
+                    calculator=calc,
+                    fmax=fmax,
+                    steps=max_steps,
+                    optimizer=optimizer,
+                    optimizer_kwargs=optimizer_kwargs,
+                    verbose=verbose,
+                )
+                relaxed_environment = True
             result_snapshot = copy_atoms_with_results(atoms_opt)
             result_forces = (
                 result_snapshot.calc.results.get("forces")
@@ -1752,7 +1771,7 @@ def _relax_gas_precursor(
         energy,
         {
             "precursor_relaxed": True,
-            "precursor_environment_fixed": True,
+            "precursor_environment_fixed": not relaxed_environment,
             "precursor_relaxed_min_distance_ang": relaxed_distance,
             "precursor_max_adsorbed_distance_ang": maximum_adsorbed_distance,
             "precursor_bond_lengths": bond_lengths,
@@ -1783,6 +1802,7 @@ def _relax_bond_endpoint(
     state_label: str,
     verbose: bool,
     lateral_node_order: list[int] | None = None,
+    reference_slab: Atoms | None = None,
 ) -> tuple[Atoms, float]:
     """Relax one bond-reaction endpoint and run the standard stability checks.
 
@@ -1828,6 +1848,15 @@ def _relax_bond_endpoint(
 
             n_ads = n_lat + n_react
             ads_indices = set(range(n_slab, n_slab + n_ads))
+            separate_fragments = None
+            if len(self_groups) == 2:
+                # The AB seed superposes independent adsorption poses. Only
+                # their mutual contact is absent from the intended graph.
+                (_, order_a, offset_a), (_, order_b, offset_b) = self_groups
+                separate_fragments = (
+                    range(n_slab + offset_a, n_slab + offset_a + len(order_a)),
+                    range(n_slab + offset_b, n_slab + offset_b + len(order_b)),
+                )
             _check_connectivity_stable(
                 atoms_init,
                 atoms_opt,
@@ -1837,6 +1866,8 @@ def _relax_bond_endpoint(
                 nl_mult,
                 relevant_indices=ads_indices,
                 n_lat=n_lat,
+                separate_fragments=separate_fragments,
+                reference_slab=reference_slab,
             )
             for self_ids, self_order, lat_offset in self_groups:
                 _check_intended_coordination_stable(
@@ -1896,7 +1927,8 @@ def _check_bond_ts_validity(
     ts_index: int,
     n_interior: int,
     e_c_path: float | None = None,
-    energy_tol: float = 1e-3,
+    energy_tol: float = NEB_ENDPOINT_ENERGY_TOLERANCE,
+    reference_energies: dict[str, float] | None = None,
 ) -> dict[str, Any] | None:
     """Validate the selected NEB image and return any low-barrier diagnostic.
 
@@ -1909,17 +1941,14 @@ def _check_bond_ts_validity(
     without changing the recorded electronic energies.
     """
     c_endpoint_energy = float(e_c if e_c_path is None else e_c_path)
-    if not (
-        np.isfinite(e_ts)
-        and np.isfinite(e_ab)
-        and np.isfinite(e_c)
-        and np.isfinite(c_endpoint_energy)
-    ):
-        raise BondTransitionStateInvalidError(
-            f"TS / endpoint energies are not finite "
-            f"(E_ab={e_ab}, E_c={e_c}, "
-            f"E_c_path={c_endpoint_energy}, E_ts={e_ts})."
-        )
+    endpoints = {"AB": float(e_ab), "C": c_endpoint_energy}
+    if e_c != c_endpoint_energy:
+        endpoints["C_reference"] = float(e_c)
+    endpoints.update(reference_energies or {})
+    endpoint_matches = check_peak_energy(
+        e_ts, endpoints, tolerance=energy_tol,
+        invalid=BondTransitionStateInvalidError, unresolved=BondNEBNotConvergedError,
+    )
     # Intra-reacting-block bond topology — TS must match AB *or* C
     # (the bond change happens on exactly one side of the saddle).
     if n_react >= 2:
@@ -1943,19 +1972,14 @@ def _check_bond_ts_validity(
                 f"bonds_C={sorted(map(tuple, bonds_c_in))}."
             )
 
-    # Inspect every selected image, including maxima far from either end.
-    endpoint_matches = [
-        label for label, energy in (("AB", float(e_ab)), ("C", c_endpoint_energy))
-        if n_interior >= 1 and abs(float(e_ts) - energy) < float(energy_tol)
-    ]
-    below_endpoint = float(e_ts) < max(float(e_ab), c_endpoint_energy) - float(energy_tol)
-    if not endpoint_matches and not below_endpoint:
+    if not endpoint_matches:
         return None
     return {
         "status": "accepted_low_barrier",
-        "reason": "endpoint_energy_indistinguishable" if endpoint_matches else "below_path_endpoint",
+        "reason": "endpoint_energy_indistinguishable",
         "endpoint_matches": endpoint_matches,
-        "below_path_endpoint": bool(below_endpoint),
+        "endpoint_energies_ev": endpoints,
+        "below_path_endpoint": float(e_ts) < max(float(e_ab), c_endpoint_energy),
         "transition_image_index": int(ts_index),
         "n_interior": int(n_interior),
         "energy_tolerance_ev": float(energy_tol),
@@ -2540,7 +2564,7 @@ def check_bond_site_stability(
     BondEndpointStabilityError
         An endpoint relaxation broke connectivity or did not converge.
     BondNEBNotConvergedError
-        NEB band did not reach *fmax* in *max_steps*.
+        NEB did not converge or the peak fell below an endpoint beyond tolerance.
     BondTransitionStateInvalidError
         TS image fragmented or TS/endpoint energies are nonfinite.
     """
@@ -2661,7 +2685,7 @@ def check_bond_site_stability(
             else "max_gap_configurable_restore_lowest_fmax_halve_controls_v3"
         ),
         "neb_intermediate_refinement_policy": {
-            "name": NEB_INTERMEDIATE_REFINEMENT_POLICY,
+            "name": neb_refinement_policy(neb_optimizer, neb_optimizer_kwargs),
             "check_interval": neb_intermediate_check_interval,
             "minimum_recheck_tolerance": neb_intermediate_minimum_recheck_tolerance,
             "minimum_max_candidates": neb_intermediate_minimum_max_candidates,
@@ -2794,6 +2818,9 @@ def check_bond_site_stability(
                 },
                 include_properties=cached.get("_cache_match") != "electronic",
             ):
+                if not stored_peak_is_valid(lc):
+                    _discard_lateral_calculation(lc)
+                    raise ValueError("Cached NEB peak fails endpoint energy checks")
                 if thermochemistry_requested and n_lat:
                     spectator_nodes = _lateral_node_order(G, lc, self_a | self_b | self_c)
                     if gas_product:
@@ -3161,6 +3188,7 @@ def check_bond_site_stability(
                     n_lat=n_lat,
                     n_react=n_react,
                     verbose=verbose,
+                    relax_free_endpoint=str(neb_optimizer).strip().lower() == "anchored",
                 )
             except BondEndpointStabilityError as exc:
                 failed_atoms = getattr(exc, "atoms", None)
@@ -3263,6 +3291,7 @@ def check_bond_site_stability(
                 n_react=n_react,
                 G=G,
                 self_groups=self_groups_c,
+                reference_slab=atoms_ab_init,
                 lateral_node_order=(
                     _lateral_node_order(G, lc, self_a | self_b | self_c)
                     if thermochemistry_requested else None
@@ -3367,6 +3396,9 @@ def check_bond_site_stability(
         atoms_c_opt,
         calculator=calculator,
         purpose="bond NEB",
+        reacting_indices=range(n_slab + n_lat, n_slab + n_lat + n_react),
+        gas_precursor=(n_slab, float(gas_precursor_distance)) if gas_product and gas_precursor_relax else None,
+        nl_mult=nl_mult,
         n_images=resolved_n_images,
         interpolation=str(interpolation),
         spring_k=float(spring_k),
@@ -3446,7 +3478,7 @@ def check_bond_site_stability(
     lc.neb_intermediate_refinement = (
         {
             "performed": True,
-            "policy": NEB_INTERMEDIATE_REFINEMENT_POLICY,
+            "policy": neb_refinement_policy(neb_optimizer, neb_optimizer_kwargs),
             "refinement_count": neb_result.intermediate_refinement_count,
             "max_refinements": neb_result.intermediate_max_refinements,
             "trigger": neb_result.intermediate_trigger,
@@ -3520,6 +3552,15 @@ def check_bond_site_stability(
         if neb_result.refinement_final_energy is not None
         else E_c_path
     )
+    references = {}
+    if neb_result.intermediate_refinement_performed:
+        references = {"original_AB": E_ab, "original_C": E_c, "original_C_path": E_c_path}
+    if neb_result.path_energies is not None:
+        left, right = neb_result.path_energies[0], neb_result.path_energies[-1]
+        if left != validation_initial_energy:
+            references["band_start"] = left
+        if right != validation_final_path_energy:
+            references["band_end"] = right
     lc.ts_energy_diagnostic = _check_bond_ts_validity(
         atoms_ts,
         validation_initial,
@@ -3531,6 +3572,7 @@ def check_bond_site_stability(
         e_ab=validation_initial_energy,
         e_c=validation_final_energy,
         e_c_path=validation_final_path_energy,
+        reference_energies=references,
         e_ts=E_ts,
         ts_index=k_ts,
         n_interior=neb_result.n_interior,
@@ -3566,7 +3608,7 @@ def check_bond_site_stability(
     if lc.ts_energy_diagnostic is not None:
         _log.warning(
             "bond_iso=%d m=%d lat=%d: TS image (k=%d) has endpoint-like "
-            "or lower energy (E_ts=%.4f eV, E_ab_path=%.4f eV, "
+            "energy (E_ts=%.4f eV, E_ab_path=%.4f eV, "
             "E_c_path=%.4f eV, tol=%.3f); accepted for KMC with the "
             "EA_MIN=%.3f eV barrier floor; recorded in ts_energy_diagnostic",
             brs.iso_class, member_index, lc.lateral_class, k_ts, E_ts,

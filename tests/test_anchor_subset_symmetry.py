@@ -11,6 +11,27 @@ from ogkmc.sites.adsorbate import (
 from ogkmc.species.reactant import build_reactant
 
 
+def test_default_search_includes_off_center_oxygen_pair_on_neighboring_pd_tops():
+    reactant = build_reactant("O=O", add_hydrogens=False, relax=False)
+    reactant.atoms.set_distance(0, 1, 1.241)
+
+    def has_pair(**options):
+        graph = nx.Graph(cell=np.eye(3) * 20, pbc=[True, True, False])
+        distance = 3.89 / np.sqrt(2)
+        for index, x in enumerate([0., distance]):
+            graph.add_node(index, type="surface", element="Pd", index=index,
+                           position=np.array([x, 0., 0.]), covalent_radius=1.39)
+        graph.add_edge(0, 1, distance=distance, offset=(0, 0, 0))
+        sites = find_adsorbate_sites(
+            graph, reactant, anchor_k_max=1, prune_stable_only=False,
+            n_shells_anchor=1, n_shells_pair=1, repulsion_weight=0.0, **options,
+        )
+        return any(all(site.atom_cliques) for site in sites)
+
+    assert has_pair()
+    assert not has_pair(bond_tolerance=0.4)
+
+
 def test_benzene_adjacent_meta_and_opposite_pairs_remain_distinct():
     reactant = build_reactant("c1ccccc1", relax=False)
     pairs = _inequivalent_anchor_subsets(

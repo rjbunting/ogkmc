@@ -80,15 +80,17 @@ if TYPE_CHECKING:
 try:  # pragma: no cover - depends on installed ASE version
     from ase.mep import NEB
 except ImportError:  # pragma: no cover
-    from ase.neb import NEB
+    if not TYPE_CHECKING:
+        from ase.neb import NEB
 
 try:  # pragma: no cover - depends on installed ASE version
     from ase.mep import idpp_interpolate as _idpp_interpolate
 except ImportError:  # pragma: no cover
-    try:
-        from ase.neb import idpp_interpolate as _idpp_interpolate
-    except ImportError:
-        _idpp_interpolate = None
+    if not TYPE_CHECKING:
+        try:
+            from ase.neb import idpp_interpolate as _idpp_interpolate
+        except ImportError:
+            _idpp_interpolate = None
 
 _log = get_logger(__name__)
 
@@ -131,6 +133,15 @@ def normalize_band_eval(value: str) -> str:
         choices = ", ".join(sorted(NEB_BAND_EVALS))
         raise ValueError(f"neb_band_eval must be one of {choices}; got {value!r}")
     return name
+
+
+def neb_refinement_policy(optimizer: str, options: Mapping[str, Any] | None) -> str:
+    """Distinguish the anchored searches from older cached band calculations."""
+    if optimizer.strip().lower() != "anchored":
+        return NEB_INTERMEDIATE_REFINEMENT_POLICY
+    if (options or {}).get("workflow") == "connect":
+        return "anchored_connect_rebracket_v1"
+    return "anchored_highest_relaxed_band_v1"
 
 
 def normalize_neb_method(value: str) -> str:
@@ -437,8 +448,8 @@ class _BatchedBandNEB(NEB):
     projections per image.
     """
 
-    def __init__(self, *args, band_evaluator: BandEvaluator, **kwargs):
-        super().__init__(*args, parallel=False, **kwargs)
+    def __init__(self, images, *, band_evaluator: BandEvaluator, **kwargs):
+        super().__init__(images, parallel=False, **kwargs)
         self._band_evaluator = band_evaluator
         self._endpoints_evaluated = False
 
@@ -675,6 +686,7 @@ def make_neb_band(
     neb_method: str = DEFAULT_NEB_METHOD,
     initial_path: Sequence[Atoms] | None = None,
     band_eval: str = DEFAULT_NEB_BAND_EVAL,
+    cache_images: bool = False,
 ) -> tuple[Any, list[Atoms]]:
     """Build an ASE NEB band with one shared concrete calculator.
 
@@ -684,6 +696,8 @@ def make_neb_band(
     by the former channel-local implementations.  Calculator pools must be
     leased by :func:`run_neb` before this function is called so the same
     concrete calculator remains assigned for the band's entire lifetime.
+    With cache_images, serial evaluations retain the last energy/force pair
+    per image even when the shared calculator moves on to the next geometry.
     """
     if isinstance(calculator, CalculatorPool):
         raise CalculatorConfigError(
@@ -772,7 +786,7 @@ def make_neb_band(
 
     # ASE collects each image's results even in serial mode. Give calculators
     # that only implement the energy and force methods a per-image cache.
-    if band_evaluator is not None or not hasattr(calculator, "results"):
+    if cache_images or band_evaluator is not None or not hasattr(calculator, "results"):
         for image in images:
             image.calc = BandImageCalculator(calculator)
     else:
@@ -785,6 +799,7 @@ def make_neb_band(
         "method": normalize_neb_method(neb_method),
         "allow_shared_calculator": band_evaluator is None,
     }
+    neb: NEB
     if band_evaluator is not None:
         neb = _BatchedBandNEB(
             images,
@@ -854,6 +869,10 @@ def run_neb(
     max_steps: int,
     verbose: bool,
     not_converged_error: type[Exception],
+    reacting_indices: Sequence[int] = (),
+    gas_precursor: tuple[int, float] | None = None,
+    diffusion: bool = False,
+    nl_mult: float | None = None,
     optimizer: str = DEFAULT_NEB_OPTIMIZER,
     optimizer_kwargs: Mapping[str, Any] | None = None,
     climb_optimizer: str | None = None,
@@ -900,6 +919,15 @@ def run_neb(
     their combined step count. ``start_climbing`` skips the ordinary stage for
     a caller-supplied CI restart band.
 
+    The default ``anchored`` preset relaxes the ordinary band before selecting
+    the segment around its highest interior image. It manages the climbing
+    switch and its own retries. A larger per-stage budget
+    reserves steps beyond the fast attempt for a FIRE continuation.
+    Only direct bands with unchanged
+    endpoints can return a rate candidate. An intermediate is passed to the
+    channel classifier, and any shortened path is excluded from the parent
+    channel even when its local peak converges.
+
     Ordinary FIRE may begin with ``downhill_check=True`` as a preconditioner.
     If five rollback halvings collapse its timestep, OGKMC disables the
     check, restores the stage's initial ``dt``, and continues without creating
@@ -916,6 +944,7 @@ def run_neb(
     When ``image_spacing`` is configured, no unfrozen atom may move more than
     ``geometry_guard_multiplier`` times that distance between adjacent images
     (using the minimum-image convention). The default multiplier is three.
+    The following rollback and stagnation rules apply to ASE optimizers.
     The lowest-force geometrically valid band in the current stage is
     checkpointed. If a later step crosses the limit, that checkpoint is
     restored. With intermediate refinement enabled, its electronic-energy
@@ -1019,7 +1048,8 @@ def run_neb(
         raise ValueError(
             "intermediate_max_images must be >= intermediate_min_images"
         )
-    if band_eval_mode == "images":
+    anchored = str(optimizer).strip().lower() == "anchored"
+    if band_eval_mode == "images" and not anchored:
         _maybe_hint_batched_available(calculator)
     with acquire_calculator(calculator, purpose=purpose) as neb_calculator:
         band_kwargs = {
@@ -1040,6 +1070,7 @@ def run_neb(
             band_kwargs["initial_path"] = initial_path
         if band_factory is None:
             band_kwargs["band_eval"] = band_eval_mode
+            band_kwargs["cache_images"] = True
         try:
             neb, images = build_band(
                 atoms_initial,
@@ -1062,6 +1093,56 @@ def run_neb(
                     snapshot.calc = None
                     initial_snapshot_path.append(snapshot)
                 initial_path_callback(initial_snapshot_path)
+
+            if anchored:
+                from ogkmc.sites.stability.anchored_channel import solve_channel
+
+                if (
+                    not climb or band_eval_mode != "images" or method_name != "improvedtangent"
+                    or (climb_optimizer_kwargs is not None
+                        and climb_optimizer_kwargs != (optimizer_kwargs or {}))
+                    or (climb_optimizer is not None and climb_optimizer.strip().lower() != "anchored")
+                ):
+                    raise CalculatorConfigError(
+                        "anchored NEB requires climbing, improvedtangent, images evaluation "
+                        "and identical ordinary and climbing options"
+                    )
+                try:
+                    controls = normalize_optimizer_kwargs(
+                        "anchored", optimizer_kwargs, allowed=NEB_OPTIMIZERS,
+                        setting="neb_optimizer_kwargs",
+                    )
+                except ValueError as exc:
+                    raise CalculatorConfigError(str(exc)) from exc
+                if controls.get("workflow") == "connect":
+                    from ogkmc.sites.stability.connection_channel import solve_connection
+
+                    return solve_connection(
+                        images, neb_calculator, purpose=purpose, fmax=fmax, steps=max_steps,
+                        spring=spring_k, interpolation=interpolation,
+                        seeded=initial_path is not None or start_climbing,
+                        spacing_limit=spacing_limit, max_refinements=resolved_max_refinements,
+                        max_checks=intermediate_minimum_max_candidates,
+                        interval=intermediate_check_interval, prominence=resolved_minimum_prominence,
+                        retain_path=persist_path or capture_path, verbose=verbose,
+                        refinement_callback=intermediate_refinement_callback,
+                        minimum_callback=intermediate_minimum_callback, error=not_converged_error,
+                        reacting_indices=reacting_indices, diffusion=diffusion, nl_mult=nl_mult,
+                        gas_precursor=gas_precursor,
+                    )
+                return solve_channel(
+                    images, neb_calculator, purpose=purpose, fmax=fmax, steps=max_steps,
+                    spring=spring_k, interpolation=interpolation, start_climbing=start_climbing,
+                    spacing_limit=spacing_limit, max_refinements=resolved_max_refinements,
+                    max_checks=intermediate_minimum_max_candidates,
+                    interval=intermediate_check_interval, prominence=resolved_minimum_prominence,
+                    stagnation_steps=resolved_stagnation_steps,
+                    retain_path=persist_path or capture_path, verbose=verbose,
+                    refinement_callback=intermediate_refinement_callback,
+                    minimum_callback=intermediate_minimum_callback,
+                    error=not_converged_error,
+                    **controls,
+                )
 
             optimizer_steps = 0
             intermediate_refinement_performed = False
@@ -1307,7 +1388,7 @@ def run_neb(
 
                 while remaining_steps > 0:
                     constructor_kwargs = dict(stage_constructor_kwargs)
-                    fire_recovery_state = None
+                    fire_recovery_state: dict[str, Any] | None = None
                     if (
                         not climbing_stage
                         and optimizer_name == "fire"
@@ -1334,6 +1415,8 @@ def run_neb(
                                     last_energy,
                                 )
                             state = fire_recovery_state
+                            if state is None:
+                                return
                             stage_fire = state["optimizer"]
                             initial_dt = state["initial_dt"]
                             if state["switched"] or stage_fire is None or initial_dt is None:

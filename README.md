@@ -305,42 +305,52 @@ diffusion:
   persist_neb_path: true
 ```
 
-For each new diffusion lateral class, OGKMC first relaxes both endpoints. It
-then optimizes an ordinary NEB band and, when `climb` is enabled, always refines
-the same band with a climbing image. Raw barrier height does not bypass this
-optimization. The rate calculation separately applies its 0.1 eV floor through
-one common effective transition-state level, which preserves reversible energy
-consistency. These calculations are often among the most expensive parts of a
-run.
+OGKMC uses [anchored NEB](example/pd111_ooh_neb/PEAK.md) by default for
+both diffusion and bond changes. After relaxing the endpoints, it starts
+ordinary NEB and checks the band for valleys at the configured interval
+and before climbing. It fixes the nearest independently relaxed minima
+around the highest interior image and refines just
+that segment. Its barrier belongs to those local endpoints. For a complete
+path, `run_anchored_neb(..., BandSettings(scope="all"))` solves every adjacent
+pair in order. The [Pd(111) study](example/pd111_ooh_neb/README.md) includes
+structures, grids, force histories and offline checks. The [force convergence
+study](example/pd111_ooh_neb/SPEED.md) evaluates the optional `BandSettings.fast()`
+preset and CI handoff. [Recovering stalled climbs](example/pd111_ooh_neb/RESCUE.md)
+shows how to use `BandSettings.robust()` across reactions, when to add images
+and how to recheck the local endpoints. [Early minimum detection](example/pd111_ooh_neb/EARLY.md)
+uses `BandSettings.adaptive()` to check for hidden valleys during the climb
+and verify new local endpoints. The [downhill timing study](example/pd111_ooh_neb/DOWNHILL.md)
+compares five optimizers. Use `BandSettings.efficient(reuse_curvature=True)`
+to retain separate L-BFGS histories on each side of the peak.
+The [fixed-endpoint optimizer grid](example/pd111_ooh_neb/README.md#comparing-band-optimizers-and-image-counts)
+compares image counts, Anderson mixing, FIRE and projected descent.
+An optional [spectral downhill check](docs/configuration.md#optimization)
+uses a separate optimizer to test which minima a rescued peak connects.
+For a [complete offline connection](example/pd111_ooh_neb/CONNECTIONS.md),
+`connect_minima` checks both downhill branches of each local saddle, looks
+for missed intermediate minima and fills only the gaps in the requested path.
+For a full KMC run, the [reactants-only Pd(111) example](example/pd111_feed/README.md)
+uses `neb_optimizer: anchored`. Pass [`--connect`](example/pd111_feed/README.md#debugging-complete-connections)
+to check complete paths in the bond and diffusion channels. Only direct
+connections can advance to the existing rate checks.
+With the default preset, if the short attempts run out of steps,
+the solver can [continue the evaluated band](docs/configuration.md)
+with the remaining stage allowance and the same force threshold.
+Only an unchanged pair can proceed to the
+usual channel checks and rate calculation. A converged local peak on a
+shortened segment is withheld from the original reaction.
 
-Ordinary and climbing-image NEB now check for new energy valleys every ten
-optimizer steps. Each new candidate is relaxed without NEB springs while retaining
-the surface constraints and live optimizer state. Finite candidate nonconvergence
-is recorded as unstable; registered intermediate topology is checked immediately.
-The [configuration guide](docs/configuration.md#optimization) describes the interval,
-pose-recheck tolerance, candidate budget and retained diagnostics.
+The default waits for two consecutive ordinary checks with the same
+highest image and a maximum residual at or below 0.50 eV/Å before
+climbing. It can bisect a stretched gap and recheck the ordinary band.
+The final climbing band and peak must meet the configured force target.
+The KMC rate floor is applied separately after validation.
 
-If an ordinary NEB takes 100 optimizer steps without finding a lower
-interior-image electronic energy, OGKMC inspects that band's energy profile.
-It selects only the two nearest minima bracketing the highest-energy image,
-optimizes any selected interior states, and reruns the standard NEB workflow
-for that one segment. Already-optimized original endpoints are reused. It
-deliberately does not evaluate every adjacent-minimum segment. This is faster
-but more aggressive; the resulting transition state is still referenced to
-the original reaction endpoints when the forward and reverse barriers are
-stored.
-
-When `image_spacing` (or bond `neb_image_spacing`) is set, it also guards the
-optimized geometry. By default, no unfrozen atom may move more than three times
-that distance between adjacent images. If a step violates this limit, OGKMC
-restores the lowest-force valid band and immediately checks its electronic
-energy profile for minima, without waiting for 100 stagnant steps. If a usable
-bracket exists, it runs the one permitted highest-peak segment refinement;
-this also applies to rollback during CI-NEB. Otherwise, it starts a fresh
-optimizer inside the existing step budget. FIRE restarts with halved `dt` and
-`dtmax`, preventing a stretched band from being retained. Set
-`optimization.neb_geometry_guard_multiplier` to change the limit without
-changing the image density.
+For the older ASE optimizer workflow, explicitly select
+`optimization.neb_optimizer: bfgs`, `fire` or `mdmin`. See the
+[configuration guide](docs/configuration.md#optimization) for settings.
+Use a fresh run directory when changing workflows. Older YAML files with
+explicit optimizer choices retain them.
 
 With lateral interactions enabled, OGKMC automatically uses the optimized
 no-neighbour path as the initial band for a diffusion class containing a

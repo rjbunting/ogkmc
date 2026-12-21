@@ -510,20 +510,24 @@ def test_pd100_h2o4_refines_mirror_related_placements_independently():
         graph, reactant, n_shells_anchor=2, include_partial=False,
         prune_stable_only=False,
     )
-    representative = [None, frozenset({1, 13}), frozenset({1, 17}), None, None, None]
-    original = next(site for site in sites if site.atom_cliques == representative)
-    swapped = [None, representative[2], representative[1], None, None, None]
+    # The wider anchor search can choose a different first representative.
+    # Follow the same two physical placements through the split.
+    placement = [None, frozenset({1, 13}), frozenset({1, 17}), None, None, None]
+    original = next(site for site in sites if placement in site.members)
+    placement_nodes = original.member_node_ids[original.members.index(placement)]
+    swapped = [None, placement[2], placement[1], None, None, None]
     assert swapped in original.members
     swapped_nodes = original.member_node_ids[original.members.index(swapped)]
     original_id = site_identifier(original)
 
     refined = optimise_adsorbate_site_positions(graph, reactant.smiles, reactant)
     assert refined is graph.graph["adsorbate_sites"][reactant.smiles]
-    split_site = next(site for site in refined if swapped_nodes in site.member_node_ids)
-    assert split_site is not original
+    first = next(site for site in refined if placement_nodes in site.member_node_ids)
+    second = next(site for site in refined if swapped_nodes in site.member_node_ids)
+    assert first is not second
     assert site_identifier(original) != original_id
     assert len({site.iso_class for site in refined}) == len(refined)
-    for site in (original, split_site):
+    for site in (first, second):
         for member_index, (cliques, node_ids) in enumerate(
             zip(site.members, site.member_node_ids)
         ):

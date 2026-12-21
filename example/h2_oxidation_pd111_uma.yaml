@@ -85,25 +85,20 @@ optimization:
     dtmax: 0.5
     maxstep: 0.1
     downhill_check: false
-  neb_optimizer: fire
-  neb_optimizer_kwargs:
-    dt: 0.025
-    dtmax: 0.25
-    maxstep: 0.05
-    downhill_check: true
-  # Use a fresh MDMin instance after the ordinary band has converged and the
-  # climbing image is enabled.
-  neb_climb_optimizer: mdmin
-  neb_climb_optimizer_kwargs:
-    dt: 0.05
-    maxstep: 0.01
+  # Both channels refine the segment around the highest-energy image.
+  neb_optimizer: anchored
+  neb_optimizer_kwargs: {}
+  neb_climb_optimizer: null
+  neb_climb_optimizer_kwargs: null
   neb_method: improvedtangent
-  neb_band_eval: batched
-  neb_geometry_guard_multiplier: 10.0
+  neb_band_eval: images
+  neb_geometry_guard_multiplier: 2.0
+  neb_intermediate_check_interval: 5
+  neb_intermediate_minimum_max_candidates: 16
   neb_intermediate_stagnation_steps: 100
   neb_intermediate_max_refinements: 10
   neb_intermediate_energy_tolerance: 0.01
-  neb_intermediate_minimum_prominence: 0.01
+  neb_intermediate_minimum_prominence: 0.025
 
 adsorption:
   prune_stable_only: true
@@ -124,27 +119,22 @@ kmc:
   transmission_coefficient: 1.0
   log_every: 10
   random_seed: 69
-  lateral_interactions: true
+  lateral_interactions: false
 
 diffusion:
   enabled: true
   max_hops: 0
   n_shells_pair: 1
   prune_by_adsorption_pair: true
-  # If the 0.10 eV/angstrom early gate does not stop ordinary NEB, continue to
-  # this strict target, recompute both barriers, and skip CI if either is low.
   fmax: 0.05
   max_steps: 1000
-  # Dynamically space images by maximum corresponding-atom displacement.
-  # During optimization, a gap above 0.75 Å restores the lowest-force valid
-  # band and halves FIRE dt/dtmax. n_images is the fixed fallback when null.
-  n_images: 20
-  image_spacing: 0.1
-  min_images: 4
+  # Size the initial band from the largest mapped displacement.
+  n_images: 3
+  image_spacing: 0.575
+  min_images: 3
   max_images: 40
-  # CI is skipped if either ordinary directional barrier is below 0.1 eV.
   climb: true
-  spring_k: 5.0
+  spring_k: 3.0
   interpolation: idpp
   persist_neb_path: true
 
@@ -160,9 +150,9 @@ bond:
   auto_build_leaf_species: true
 
   # For gas-fed dissociation (for example H2(g) -> 2H*), first place the
-  # intact molecule 2.5 Å from the surface and relax only the molecule while
-  # the slab is fixed. The resulting adsorbed precursor is the NEB endpoint;
-  # empty slab + gas remains the KMC thermodynamic reference.
+  # intact molecule 2.5 Å from the surface. Relax the molecule first,
+  # then check all mobile atoms. The precursor is the NEB endpoint.
+  # The empty slab plus gas remains the KMC thermodynamic reference.
   gas_precursor_relax: true
   gas_precursor_distance: 2.5
 
@@ -172,19 +162,14 @@ bond:
   prune_fmax: 0.05
   prune_max_steps: 1000
 
-  # The bond NEB uses the same 0.10 early gate and 0.05 strict target workflow.
   neb_fmax: 0.05
   neb_max_steps: 1000
-  # Dynamically choose the band length from the relaxed endpoint distance.
-  # During optimization, a gap above 0.75 Å restores the lowest-force valid
-  # band and halves FIRE dt/dtmax. neb_n_images is the fallback when null.
-  neb_n_images: 20
-  neb_image_spacing: 0.1
-  neb_min_images: 4
+  neb_n_images: 3
+  neb_image_spacing: 0.575
+  neb_min_images: 3
   neb_max_images: 40
-  # CI is skipped if either ordinary directional barrier is below 0.1 eV.
   neb_climb: true
-  neb_spring_k: 5.0
+  neb_spring_k: 3.0
   neb_interpolation: idpp
   atom_matching: auto
   matching_trials: 8

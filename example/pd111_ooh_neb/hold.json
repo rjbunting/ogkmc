@@ -1,0 +1,132 @@
+{
+  "hold_h_hop": {
+    "input": "h_hop",
+    "reaction": "H hop",
+    "source": "diffusion/(H)-6e22bc4d0ecdf92a/diff_iso1_lat1",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.7,
+      "active_fraction": 0.18,
+      "bond_precon": false,
+      "climb_hold": 2
+    },
+    "reference": "h_hop"
+  },
+  "hold_oxygen_hop_h": {
+    "input": "oxygen_hop_h",
+    "reaction": "O2 hop",
+    "source": "diffusion/O=O-a41af84d453ceaad/diff_iso15_lat1",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.7,
+      "active_fraction": 0.18,
+      "bond_precon": false,
+      "climb_hold": 2
+    },
+    "reference": "oxygen_hop_h"
+  },
+  "hold_oxygen_hop": {
+    "input": "oxygen_hop",
+    "reaction": "O2 hop",
+    "source": "diffusion/O=O-a41af84d453ceaad/diff_iso13_lat0",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.7,
+      "active_fraction": 0.18,
+      "bond_precon": false,
+      "climb_hold": 2
+    },
+    "reference": "oxygen_hop"
+  },
+  "hold_oo_pair": {
+    "input": "oo_pair",
+    "reaction": "O+O",
+    "source": "bond/(O)+(O)~O=O-fb9cfe82adfec5d6/bond_iso19_lat0",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.7,
+      "active_fraction": 0.18,
+      "bond_precon": false,
+      "climb_hold": 2
+    },
+    "reference": "oo_pair"
+  },
+  "hold_oxygen12": {
+    "input": "oxygen12",
+    "source": "diffusion/O=O-a41af84d453ceaad/diff_iso12_lat0/neb_refinement_{initial,final}.extxyz",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.7,
+      "active_fraction": 0.18,
+      "bond_precon": false,
+      "climb_hold": 2
+    },
+    "reaction": "O2 hop"
+  },
+  "hold_pair20": {
+    "input": "pair20",
+    "source": "bond/(O)+(O)~O=O-fb9cfe82adfec5d6/bond_iso20_lat0/neb_refinement_{initial,final}.extxyz",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.7,
+      "active_fraction": 0.18,
+      "bond_precon": false,
+      "climb_hold": 2
+    },
+    "reaction": "O+O"
+  }
+}

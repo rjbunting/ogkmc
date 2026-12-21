@@ -58,6 +58,14 @@ class _ConvergedOptimizer:
         return True
 
 
+def test_highest_segment_cache_identity_is_distinct_from_ase_and_complete_search():
+    policy = neb_module.neb_refinement_policy
+    default = policy("anchored", None)
+    assert default == policy("anchored", {})
+    assert default != policy("anchored", {"workflow": "connect"})
+    assert default != policy("bfgs", {})
+
+
 def test_shared_neb_selects_transition_and_detaches_images(monkeypatch):
     images = [_image(0.0), _image(0.5), _image(1.5), _image(0.2)]
     neb = SimpleNamespace(climb=None)
@@ -89,6 +97,7 @@ def test_shared_neb_selects_transition_and_detaches_images(monkeypatch):
             n_images=2,
             interpolation="linear",
             spring_k=5.0,
+            optimizer="bfgs",
             climb=True,
             frozen_indices=None,
             fmax=0.05,
@@ -143,6 +152,7 @@ def test_shared_neb_runs_ci_after_every_converged_ordinary_stage(monkeypatch):
         n_images=1,
         interpolation="linear",
         spring_k=1.0,
+        optimizer="bfgs",
         climb=True,
         frozen_indices=None,
         fmax=0.05,
@@ -234,6 +244,7 @@ def test_converged_profile_refines_before_advancing_to_ci(monkeypatch):
         n_images=5,
         interpolation="linear",
         spring_k=1.0,
+        optimizer="bfgs",
         climb=True,
         frozen_indices=None,
         fmax=0.05,
@@ -331,6 +342,7 @@ def test_converged_ci_profile_is_refined_and_rerun(monkeypatch):
         n_images=5,
         interpolation="linear",
         spring_k=1.0,
+        optimizer="bfgs",
         climb=True,
         frozen_indices=None,
         fmax=0.05,
@@ -444,6 +456,7 @@ def test_stalled_neb_refines_only_highest_peak_segment(monkeypatch):
         n_images=5,
         interpolation="linear",
         spring_k=1.0,
+        optimizer="bfgs",
         climb=True,
         frozen_indices=None,
         fmax=0.05,
@@ -572,6 +585,7 @@ def test_stalled_neb_honors_multiple_refinement_limit(monkeypatch):
         n_images=5,
         interpolation="linear",
         spring_k=1.0,
+        optimizer="bfgs",
         climb=True,
         frozen_indices=None,
         fmax=0.05,
@@ -724,6 +738,7 @@ def test_rollback_refines_minima_from_lowest_force_valid_band(
         n_images=5,
         interpolation="linear",
         spring_k=1.0,
+        optimizer="bfgs",
         climb=True,
         start_climbing=rollback_stage == "ci_restart",
         frozen_indices=None,
@@ -1329,6 +1344,7 @@ def test_shared_neb_stops_when_preclimb_stage_does_not_converge(monkeypatch):
             n_images=1,
             interpolation="linear",
             spring_k=0.1,
+            optimizer="bfgs",
             climb=True,
             frozen_indices=None,
             fmax=0.05,
@@ -1544,6 +1560,7 @@ def test_run_neb_can_capture_path_without_public_persistence(monkeypatch):
         n_images=1,
         interpolation="linear",
         spring_k=0.1,
+        optimizer="bfgs",
         climb=False,
         frozen_indices=None,
         fmax=0.05,
@@ -1603,6 +1620,116 @@ def test_diffusion_endpoint_failure_retains_last_geometry(monkeypatch):
     assert caught.value.state_label == "endpoint_a"
     assert caught.value.atoms.calc is None
     assert caught.value.atoms.positions[0, 0] == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize(
+    "separate,initial,final,valid",
+    [
+        (True, 1.59, 2.54, True),  # superposed seeds separate as intended
+        (True, 1.59, 1.30, False),  # O2 remains instead of O + O
+        (True, 2.54, 1.30, False),  # spontaneous association
+        (False, 1.59, 2.54, False),  # single molecule dissociates
+    ],
+)
+def test_bond_endpoint_compares_with_intended_fragments(
+    monkeypatch, separate, initial, final, valid
+):
+    seed = Atoms("PdHOO", positions=[[0, 0, -6], [0, 0, 6], [0, 0, 0], [initial, 0, 0]])
+
+    def relax(atoms, **_kwargs):
+        out = atoms.copy()
+        out.positions[-1, 0] = final
+        out.calc = SinglePointCalculator(out, energy=-1.0, forces=np.zeros((4, 3)))
+        return out
+
+    monkeypatch.setattr("ogkmc.structure.optimise_structure", relax)
+    groups = (
+        [(frozenset([2]), [2], 1), (frozenset([3]), [3], 2)]
+        if separate
+        else [(frozenset([2, 3]), [2, 3], 1)]
+    )
+    expected = (
+        nullcontext()
+        if valid
+        else pytest.raises(bond_module.BondEndpointStabilityError, match="connectivity changed")
+    )
+    with expected:
+        bond_module._relax_bond_endpoint(
+            seed,
+            calculator=object(),
+            fmax=0.05,
+            max_steps=5,
+            optimizer="lbfgs",
+            frozen_indices=None,
+            nl_mult=0.9,
+            n_slab=1,
+            n_lat=1,
+            n_react=2,
+            G=nx.empty_graph(4),
+            self_groups=groups,
+            state_label="endpoint",
+            verbose=False,
+        )
+
+
+@pytest.mark.parametrize("moved", [0, 1, 2])
+def test_seed_contact_exception_preserves_surface_spectator_and_internal_bonds(moved):
+    before = Atoms(
+        "PdHOOO",
+        positions=[
+            [0, 2, 0],
+            [0, 0, 1],
+            [-1.3, 0, 0],
+            [0, 0, 0],
+            [1.59, 0, 0],
+        ],
+    )
+    after = before.copy()
+    after.positions[4, 0] = 2.54
+    after.positions[moved, 2] += 5
+    with pytest.raises(adsorption_module.AdsorbateDissociationError, match="connectivity"):
+        adsorption_module._check_connectivity_stable(
+            before,
+            after,
+            1,
+            4,
+            "endpoint_ab",
+            0.90,
+            n_lat=1,
+            separate_fragments=(range(2, 4), range(4, 5)),
+        )
+
+
+def test_product_seed_can_lose_only_an_extra_contact_from_the_displaced_slab():
+    reference = Atoms("PdPd", positions=[[0, 0, 0], [2.65, 0, 0]])
+    seed = Atoms("PdPdO", positions=[[0, 0, 0], [1.5, 0, 0], [0, 0, 1.84]])
+    relaxed = seed.copy()
+    relaxed.positions[:2] = reference.positions
+
+    def check(after, slab):
+        adsorption_module._check_connectivity_stable(
+            seed, after, 2, 1, "endpoint_c", 0.9, relevant_indices={2}, reference_slab=slab
+        )
+
+    check(relaxed, reference)
+    with pytest.raises(adsorption_module.AdsorbateDissociationError):
+        check(relaxed, None)
+    with pytest.raises(adsorption_module.AdsorbateDissociationError):
+        check(relaxed, seed)
+    # A move to a different Pd site still fails, even with the same contact count.
+    relaxed.positions[2, 0] = 2.65
+    with pytest.raises(adsorption_module.AdsorbateDissociationError):
+        check(relaxed, reference)
+
+
+def test_product_slab_reference_does_not_excuse_lost_spectator_contact():
+    before = Atoms("PdHO", positions=[[0, 0, 0], [0, 0, 1.6], [5, 0, 2]])
+    after = before.copy()
+    after.positions[0, 0] = 2.0
+    with pytest.raises(adsorption_module.AdsorbateDissociationError):
+        adsorption_module._check_connectivity_stable(
+            before, after, 1, 2, "endpoint_c", 0.9, n_lat=1, reference_slab=after
+        )
 
 
 def test_bond_endpoint_failure_retains_last_geometry(monkeypatch):
@@ -1926,6 +2053,7 @@ def test_neb_uses_only_one_pool_calculator_and_propagates_its_exception():
                 n_images=3,
                 interpolation="linear",
                 spring_k=0.1,
+                optimizer="bfgs",
                 climb=False,
                 frozen_indices=None,
                 fmax=0.05,
@@ -1963,6 +2091,7 @@ def test_neb_uses_one_concrete_calculator_without_outer_batch(monkeypatch):
         n_images=2,
         interpolation="linear",
         spring_k=0.1,
+        optimizer="bfgs",
         climb=True,
         frozen_indices=None,
         fmax=0.05,
@@ -2023,6 +2152,7 @@ def test_independent_nebs_can_lease_distinct_calculators(monkeypatch):
             n_images=2,
             interpolation="linear",
             spring_k=0.1,
+            optimizer="bfgs",
             climb=False,
             frozen_indices=None,
             fmax=0.05,
@@ -2090,6 +2220,8 @@ def test_transition_validators_reject_nonfinite_energy(
     [
         (0.0, -0.2, 0.0),
         (-0.2, 0.0, 0.0),
+        (0.0, -0.2, -0.001),
+        (-0.2, 0.0, -0.0005),
     ],
 )
 def test_diffusion_ts_validation_accepts_endpoint_like_low_barrier_path(
@@ -2111,6 +2243,55 @@ def test_diffusion_ts_validation_accepts_endpoint_like_low_barrier_path(
         e_b=e_b,
         e_ts=e_ts,
     )
+
+
+@pytest.mark.parametrize(
+    "a,b,ts,refs",
+    [
+        (0.0, -0.2, -0.00101, {}),
+        (-0.2, 0.0, -0.2, {}),  # matching the lower endpoint is insufficient
+        (-0.2, -0.1, 0.0, {"original_A": 0.2}),
+    ],
+)
+def test_submerged_peak_leaves_search_unresolved(a, b, ts, refs):
+    atoms = Atoms("H")
+    options = dict(n_slab=0, n_lat=0, nl_mult=1.2, e_ts=ts, reference_energies=refs)
+    with pytest.raises(diffusion_module.NEBNotConvergedError, match="below endpoint"):
+        _check_ts_validity(atoms, atoms, atoms, n_mig=1, e_a=a, e_b=b, **options)
+    with pytest.raises(bond_module.BondNEBNotConvergedError, match="below endpoint"):
+        _check_bond_ts_validity(
+            atoms, atoms, atoms, n_react=1, e_ab=a, e_c=b,
+            ts_index=3, n_interior=5, **options,
+        )
+
+
+@pytest.mark.parametrize("gas,precursor", [(0.2, -0.1), (-0.1, 0.2)])
+def test_bond_peak_must_clear_both_gas_reference_and_precursor(gas, precursor):
+    atoms = Atoms("H")
+    with pytest.raises(bond_module.BondNEBNotConvergedError, match="below endpoint"):
+        _check_bond_ts_validity(
+            atoms, atoms, atoms, n_slab=0, n_lat=0, n_react=1, nl_mult=1.2,
+            e_ab=-0.3, e_c=gas, e_c_path=precursor, e_ts=0.0, ts_index=1, n_interior=3,
+        )
+
+
+@pytest.mark.parametrize(
+    "states",
+    [
+        dict(energy_a=0.0, energy_b=0.2),
+        dict(energy_ab=0.0, energy_c=0.1, energy_c_precursor=0.2),
+        dict(energy_ab=0.0, energy_c=0.1, neb_path_energies=[0.0, 0.15, 0.2]),
+        dict(energy_a=0.0, energy_b=0.1,
+             neb_intermediate_refinement={"refinement_initial_energy_ev": 0.2}),
+    ],
+)
+def test_persisted_peak_cannot_bypass_endpoint_check(states):
+    from ogkmc.sites.stability.intermediate_pruning import direct_event_is_admissible
+
+    lc = SimpleNamespace(stable=True, energy_ts=0.15, **states)
+    assert not direct_event_is_admissible(lc)
+    lc.energy_ts = 0.1995
+    assert direct_event_is_admissible(lc)
 
 
 def _gas_reactant(**overrides):
@@ -2342,7 +2523,7 @@ def test_bond_ts_validation_uses_physical_precursor_energy():
         (-438.7345, -438.9345, -438.7340, ["AB"]),
         (-438.7345, -438.7345, -438.7345, ["AB", "C"]),
         (-438.9345, -438.7345, -438.7350, ["C"]),
-        (0.0, -0.2, -0.1, []),
+        (0.0, -0.2, -0.001, ["AB"]),
     ],
 )
 def test_bond_ts_validation_records_endpoint_like_energy(
@@ -2501,6 +2682,25 @@ def test_endpoint_like_bond_is_admitted_persisted_and_cached(
     assert restored.barrier == pytest.approx(reaction.barrier)
     assert relax_calls == ["endpoint_ab", "endpoint_c"]
     assert len(neb_calls) == 1
+
+    # A legacy record with a materially lower TS must be recomputed. A
+    # newly optimized peak below the same bound must stay out of KMC.
+    load_record = bond_module.load_calculation_record
+
+    def legacy_record(*args, **kwargs):
+        record = load_record(*args, **kwargs)
+        record["states"]["transition"]["energy_ev"] = max(e_ab, e_c) - 0.05
+        return record
+
+    monkeypatch.setattr(bond_module, "load_calculation_record", legacy_record)
+    lateral = BondReactionLateral(lateral_class=0, ego_graph=nx.Graph())
+    e_ts = max(e_ab, e_c) - 0.02
+    assert get_applicable_bond_reaction_for_member(graph, site, 0, object(), **options) is None
+    assert len(neb_calls) == 2
+    assert lateral.stable is None
+    assert lateral.invalid_reason is None
+    assert "below endpoint" in lateral.last_failure_reason
+    assert lateral.energy_ts == e_ts
 
 
 @pytest.mark.parametrize(
@@ -2891,7 +3091,7 @@ def test_diffusion_thermochemistry_reuses_cached_endpoints_and_neb(
     )
     record["neb"] = {
         "path": [Atoms("H2") for _ in range(3)],
-        "energies_ev": [0.0, 0.5, 0.0],
+        "energies_ev": [-2.0, -1.0, -1.8],
     }
     writes = []
     thermo_calls = []
@@ -3089,7 +3289,7 @@ def test_bond_thermochemistry_reuses_cached_endpoints_and_neb(
     )
     record["neb"] = {
         "path": [Atoms("H3") for _ in range(3)],
-        "energies_ev": [0.0, 0.5, 0.0],
+        "energies_ev": [-3.0, -2.0, -3.5],
     }
     writes = []
     thermo_calls = []
@@ -3278,3 +3478,49 @@ def test_bond_thermochemistry_failure_keeps_cached_state_retryable(
     assert lateral.energy_ab == pytest.approx(-3.0)
     assert lateral.energy_c == pytest.approx(-3.5)
     assert lateral.energy_ts == pytest.approx(-2.0)
+
+
+@pytest.mark.parametrize("outcome", ["ok", "dissociated", "desorbed", "already_relaxed"])
+def test_anchored_precursor_checks_free_surface_and_final_molecule(monkeypatch, outcome):
+    import ogkmc.structure as structure_module
+    from ase.constraints import FixAtoms
+
+    seed = Atoms("Pd2H2", positions=[[0, 0, -2], [0, 0, 0], [0, 0, 2.5], [0.74, 0, 2.5]],
+                 constraint=FixAtoms(indices=[0]))
+    fixes = []
+
+    def optimize(atoms, **kw):
+        fixes.append({i for c in atoms.constraints for i in c.get_indices()})
+        result = atoms.copy()
+        forces = np.zeros((4, 3))
+        forces[0, 0] = 1.0  # frozen bottom atom
+        if len(fixes) == 1 and outcome != "already_relaxed":
+            forces[1, 0] = 0.06
+        if len(fixes) == 2:
+            if outcome == "dissociated":
+                result.positions[3, 0] += 1.0
+            elif outcome == "desorbed":
+                result.positions[2:, 2] += 3.0
+        result.calc = SinglePointCalculator(result, energy=-len(fixes), forces=forces)
+        return result
+
+    monkeypatch.setattr(structure_module, "optimise_structure", optimize)
+    monkeypatch.setattr(bond_module, "acquire_calculator", _calculator_context)
+
+    def relax():
+        return bond_module._relax_gas_precursor(
+            seed, calculator=object(), gas_reactant=SimpleNamespace(atoms=seed[2:]),
+            gas_atom_order=[0, 1], target_distance=2.5, fmax=0.05, max_steps=1000,
+            optimizer="fire", optimizer_kwargs={}, n_slab=2, n_lat=0, n_react=2,
+            verbose=False, relax_free_endpoint=True,
+        )
+
+    if outcome in {"desorbed", "dissociated"}:
+        with pytest.raises(bond_module.BondEndpointStabilityError, match="desorbed|broke"):
+            relax()
+    else:
+        final, energy, info = relax()
+        assert energy == -len(fixes)
+        assert info["precursor_environment_fixed"] == (len(fixes) == 1)
+        np.testing.assert_allclose(final.get_forces(), 0.0)
+    assert fixes == ([{0, 1}] if outcome == "already_relaxed" else [{0, 1}, {0}])

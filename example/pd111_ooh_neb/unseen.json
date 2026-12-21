@@ -1,0 +1,42 @@
+{
+  "oxygen12": {
+    "input": "oxygen12",
+    "source": "diffusion/O=O-a41af84d453ceaad/diff_iso12_lat0/neb_refinement_{initial,final}.extxyz",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.7,
+      "active_fraction": 0.18,
+      "bond_precon": false
+    },
+    "reaction": "O2 hop"
+  },
+  "pair20": {
+    "input": "pair20",
+    "source": "bond/(O)+(O)~O=O-fb9cfe82adfec5d6/bond_iso20_lat0/neb_refinement_{initial,final}.extxyz",
+    "budget": 280,
+    "settings": {
+      "steps": 45,
+      "retry": true,
+      "scope": "highest",
+      "verify_mesh": true,
+      "keep_stationary_peak": true,
+      "reuse_points": true,
+      "start_climbing": false,
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.7,
+      "active_fraction": 0.18,
+      "bond_precon": false
+    },
+    "reaction": "O+O"
+  }
+}

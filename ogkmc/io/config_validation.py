@@ -347,6 +347,13 @@ class _Validator:
                 "optimization.neb_band_eval must be one of "
                 f"{choices}; got {cfg.neb_band_eval!r}"
             )
+        if "anchored" in (neb_optimizer, neb_climb_optimizer):
+            if neb_optimizer != neb_climb_optimizer:
+                self.fail("anchored NEB controls both ordinary and climbing stages")
+            if (climb_kwargs or {}) != (cfg.neb_optimizer_kwargs or {}):
+                self.fail("anchored NEB requires identical ordinary and climbing options")
+            if neb_method != "improvedtangent" or neb_band_eval != "images":
+                self.fail("anchored NEB requires improvedtangent and images evaluation")
         self.number(
             cfg.neb_geometry_guard_multiplier,
             "optimization.neb_geometry_guard_multiplier",
@@ -387,6 +394,7 @@ class _Validator:
             cfg.neb_intermediate_minimum_prominence,
             "optimization.neb_intermediate_minimum_prominence",
             minimum=0.0,
+            strictly_positive=neb_optimizer == "anchored",
         )
 
     def structure(self, cfg: Any) -> None:
@@ -897,6 +905,11 @@ class _Validator:
         self.kmc(cfg.kmc)
         self.diffusion(cfg.diffusion)
         self.bond(cfg.bond)
+        if cfg.optimization.neb_optimizer.strip().lower() == "anchored":
+            if cfg.diffusion.enabled and not cfg.diffusion.climb:
+                self.fail("anchored NEB requires diffusion.climb when diffusion is enabled")
+            if cfg.bond.enabled and not cfg.bond.neb_climb:
+                self.fail("anchored NEB requires bond.neb_climb when bond is enabled")
         self.free_energy(cfg.free_energy)
         self.checkpoint(cfg.checkpoint)
         self.calculator(cfg.calculator)

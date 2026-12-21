@@ -287,14 +287,11 @@ class BandImageCalculator:
         atoms: Atoms,
         force_consistent: bool = False,
     ) -> float:
+        if force_consistent:
+            return float(self._fallback.get_potential_energy(atoms, force_consistent=True))
         if "energy" in self.results and not self.check_state(atoms):
             return float(self.results["energy"])
-        energy = float(
-            self._fallback.get_potential_energy(
-                atoms,
-                force_consistent=force_consistent,
-            )
-        )
+        energy = float(self._fallback.get_potential_energy(atoms))
         self._atoms = atoms.copy()
         self.results = {"energy": energy}
         return energy

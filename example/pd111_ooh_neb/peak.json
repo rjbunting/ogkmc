@@ -1,0 +1,382 @@
+{
+  "auto": {
+    "input": "bare_seed",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.4,
+      "spring": 3.0,
+      "steps": 60,
+      "retry": true,
+      "refine_on_retry": false,
+      "scope": "highest"
+    },
+    "reference": "auto",
+    "budget": 280
+  },
+  "mix_cold": {
+    "input": "bare_pair",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.35,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest"
+    },
+    "reference": "mix_cold",
+    "budget": 280
+  },
+  "mix_lat": {
+    "input": "bond_iso30_lat1_local",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.35,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest"
+    },
+    "reference": "mix_lat",
+    "budget": 280
+  },
+  "heldout": {
+    "input": "heldout",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.4,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest"
+    },
+    "reference": "heldout",
+    "budget": 280
+  },
+  "dense_motion": {
+    "input": "dense_motion",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.075,
+      "switch_force": 0.5,
+      "spring": 3.0,
+      "images": 3,
+      "start_climbing": true,
+      "steps": 40,
+      "dynamic": false,
+      "scope": "highest"
+    },
+    "reference": "dense_motion",
+    "budget": 280
+  },
+  "h_hop": {
+    "input": "h_hop",
+    "reaction": "H hop",
+    "source": "diffusion/(H)-6e22bc4d0ecdf92a/diff_iso1_lat1",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest"
+    },
+    "reference": "h_hop"
+  },
+  "oxygen_hop_h": {
+    "input": "oxygen_hop_h",
+    "reaction": "O2 hop",
+    "source": "diffusion/O=O-a41af84d453ceaad/diff_iso15_lat1",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest"
+    },
+    "reference": "oxygen_hop_h"
+  },
+  "oxygen_hop": {
+    "input": "oxygen_hop",
+    "reaction": "O2 hop",
+    "source": "diffusion/O=O-a41af84d453ceaad/diff_iso13_lat0",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest"
+    },
+    "reference": "oxygen_hop"
+  },
+  "oo_pair": {
+    "input": "oo_pair",
+    "reaction": "O+O",
+    "source": "bond/(O)+(O)~O=O-fb9cfe82adfec5d6/bond_iso19_lat0",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest"
+    },
+    "reference": "oo_pair"
+  },
+  "ooh_other": {
+    "input": "ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest"
+    },
+    "reference": "ooh_other"
+  },
+  "late_dense_motion": {
+    "input": "dense_motion",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.075,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "images": 3,
+      "start_climbing": true,
+      "steps": 40,
+      "dynamic": false,
+      "scope": "highest",
+      "climb_hold": 2
+    },
+    "reference": "dense_motion",
+    "budget": 280
+  },
+  "focus_dense_motion": {
+    "input": "dense_motion",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.075,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "images": 3,
+      "start_climbing": true,
+      "steps": 40,
+      "dynamic": false,
+      "scope": "highest",
+      "climb_hold": 2,
+      "refine_peak": true
+    },
+    "reference": "dense_motion",
+    "budget": 280
+  },
+  "late_auto": {
+    "input": "bare_seed",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "steps": 60,
+      "retry": true,
+      "refine_on_retry": false,
+      "scope": "highest",
+      "climb_hold": 2
+    },
+    "reference": "auto",
+    "budget": 280
+  },
+  "focus_auto": {
+    "input": "bare_seed",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "steps": 60,
+      "retry": true,
+      "refine_on_retry": false,
+      "scope": "highest",
+      "climb_hold": 2,
+      "refine_peak": true
+    },
+    "reference": "auto",
+    "budget": 280
+  },
+  "late_mix_cold": {
+    "input": "bare_pair",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "climb_hold": 2
+    },
+    "reference": "mix_cold",
+    "budget": 280
+  },
+  "focus_mix_cold": {
+    "input": "bare_pair",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "climb_hold": 2,
+      "refine_peak": true
+    },
+    "reference": "mix_cold",
+    "budget": 280
+  },
+  "late_heldout": {
+    "input": "heldout",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "climb_hold": 2
+    },
+    "reference": "heldout",
+    "budget": 280
+  },
+  "focus_heldout": {
+    "input": "heldout",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "climb_hold": 2,
+      "refine_peak": true
+    },
+    "reference": "heldout",
+    "budget": 280
+  },
+  "late_mix_lat": {
+    "input": "bond_iso30_lat1_local",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "climb_hold": 2
+    },
+    "reference": "mix_lat",
+    "budget": 280
+  },
+  "focus_mix_lat": {
+    "input": "bond_iso30_lat1_local",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "highest",
+      "climb_hold": 2,
+      "refine_peak": true
+    },
+    "reference": "mix_lat",
+    "budget": 280
+  },
+  "soft_dense_motion": {
+    "input": "dense_motion",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 40.0,
+      "maxstep": 0.04,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "images": 3,
+      "start_climbing": true,
+      "steps": 40,
+      "dynamic": false,
+      "scope": "highest",
+      "climb_hold": 2,
+      "keep_stationary_peak": false,
+      "verify_mesh": true
+    },
+    "reference": "dense_motion",
+    "budget": 280
+  },
+  "retain_soft_dense_motion": {
+    "input": "dense_motion",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 40.0,
+      "maxstep": 0.04,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "images": 3,
+      "start_climbing": true,
+      "steps": 40,
+      "dynamic": false,
+      "scope": "highest",
+      "climb_hold": 2,
+      "keep_stationary_peak": true,
+      "verify_mesh": true
+    },
+    "reference": "dense_motion",
+    "budget": 280
+  },
+  "retain_dense_motion": {
+    "input": "dense_motion",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.075,
+      "switch_force": 0.2,
+      "spring": 3.0,
+      "images": 3,
+      "start_climbing": true,
+      "steps": 40,
+      "dynamic": false,
+      "scope": "highest",
+      "climb_hold": 2,
+      "keep_stationary_peak": true,
+      "verify_mesh": true
+    },
+    "reference": "dense_motion",
+    "budget": 280
+  },
+  "five_ooh_other": {
+    "input": "ooh_other",
+    "reaction": "O2+H",
+    "source": "bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso21_lat2",
+    "budget": 280,
+    "settings": {
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true,
+      "scope": "highest",
+      "images": 5,
+      "climb_hold": 2
+    },
+    "reference": "ooh_other"
+  }
+}

@@ -72,7 +72,7 @@ thresholds, remain in that channel's section.
 | `adsorbate_standoff_factor` | `0.90` | Rigid-body restraint target height above the surface-clique centroid, in summed-covalent-radius units. Replaces the optimized anchor target; it is not an additional lift. Set `0.0` to use the optimized anchor target directly. |
 | `adsorbate_rotational_restarts` | `6` | Rigid-body starting orientations tried during placement; one disables multi-start. |
 | `typical_neighbor_distance` | `2.5` Å | Typical metal neighbor distance used to choose automatic anchor isomorphism depth. |
-| `adsorbate_bond_tolerance` | `0.4` Å | Tolerance for matching molecular and surface anchor-pair distances. |
+| `adsorbate_bond_tolerance` | `1.6` Å | Initial tolerance for matching molecular and surface anchor-pair distances. Larger values admit more candidate geometries, including off-centre binding. Relaxed contact checks use the separate neighbor-list multiplier. |
 | `anchor_hull_tolerance` | `-0.2` Å | Signed-distance threshold for rejecting anchor centroids inside nanoparticle hulls. |
 | `raycast_coverage_threshold` | `0.7` | Required exposed ray-disc fraction for slab surface classification; must be in `[0, 1]`. |
 | `raycast_disc_samples` | `10` | Ray-disc sampling resolution per axis. |
@@ -137,7 +137,7 @@ recursively adding further neighbors through its other anchors.
 optimization:
   optimizer: lbfgs
   optimizer_kwargs: {}
-  neb_optimizer: bfgs
+  neb_optimizer: anchored
   neb_optimizer_kwargs: {}
   neb_climb_optimizer: null
   neb_climb_optimizer_kwargs: null
@@ -164,21 +164,201 @@ object being optimized and the logfile, so `atoms` and `logfile` cannot be
 overridden. All other constructor keywords supported by the installed ASE
 version are accepted and checked by `ogkmc validate-config`.
 
-`neb_optimizer` controls the ordinary diffusion and bond-reaction NEB band.
-Valid values are `bfgs`, `fire`, and `mdmin`. `lbfgs` is intentionally excluded
-because ASE does not recommend it for NEB. Defaults preserve the previous
-behavior: `lbfgs` for ordinary relaxations and `bfgs` for NEB.
+The default `neb_optimizer: anchored` selects the highest-energy segment
+for both diffusion and bond changes. Keep `neb_optimizer_kwargs: {}`,
+`neb_climb_optimizer: null`, `neb_climb_optimizer_kwargs: null`,
+`neb_method: improvedtangent`, `neb_band_eval: images` and climbing enabled
+for both active channels. The prominence must be positive.
 
-`neb_optimizer_kwargs` provides the same constructor-keyword interface for the
-ordinary NEB optimizer. OGKMC first optimizes the ordinary band and, whenever
-the channel's climbing-image option is enabled, refines it with CI-NEB regardless
-of the raw barrier height. CI-NEB uses `neb_climb_optimizer`; `null` reuses
-`neb_optimizer`.
-`neb_climb_optimizer_kwargs` supplies the climbing optimizer's constructor
-keywords, while `null` reuses `neb_optimizer_kwargs`. Each stage creates a fresh
-optimizer instance, so FIRE or MDMin velocity state does not pass from ordinary
-NEB into CI-NEB. The calculation-cache identity includes every optimizer
-choice and constructor mapping.
+The solver uses `BandSettings.efficient(reuse_curvature=True)` with
+highest-segment selection and local repair of stretched gaps. It inspects
+a fresh ordinary band after the first check interval or at the climbing
+handoff, whichever comes first. It also checks at the stage limit.
+When it finds intermediate minima, it fixes the nearest relaxed pair
+around the highest interior image and repeats the search on that segment
+only. A side without a new minimum keeps its current endpoint. Two
+consecutive ordinary evaluations must have the same highest image and
+a maximum residual of at most 0.50 eV/Å before climbing. A stretched
+interval can be bisected once during a climb, followed by ordinary NEB
+and a fresh handoff. A local peak on a changed pair is withheld from
+the original reaction.
+
+The [Pd(111) UMA example](../example/h2_oxidation_pd111_uma.yaml) sets the
+image grid, springs, valley settings and force thresholds explicitly.
+For a new campaign, use a fresh output directory. Older input files
+that specify a different optimizer or `workflow: connect` keep that choice.
+For the previous default, set `neb_optimizer: bfgs` explicitly.
+The ASE alternatives `bfgs`, `fire` and `mdmin` accept ordinary and
+climbing constructor keywords via `neb_optimizer_kwargs` and
+`neb_climb_optimizer_kwargs`. A null climbing optimizer or keyword
+mapping inherits the ordinary choice. Each ASE stage starts a fresh
+optimizer. All choices enter the calculation-cache identity.
+
+Select `neb_optimizer_kwargs: {workflow: connect}` on a fresh anchored run
+to use the experimental [connection workflow](../example/pd111_feed/README.md#debugging-complete-connections).
+This workflow sets its own band and release optimizers and cannot be combined
+with the anchored options below. It uses up to 56 steps per band stage
+and 220 per release, subject to the configured channel step limits.
+For a bond change, 12 steps without a lower maximum force trigger local
+refinement from the best band in that stage. The correction uses force
+differences on up to six reacting atoms. A corrected peak still requires
+a converged climbing band and both downhill checks.
+During climbing the bond workflow can repair a newly stretched band
+once by bisecting the oversized intervals and returning to ordinary NEB.
+If repeated changes in the moving images erase the Anderson history and
+progress slows, the solver switches to fitting all residuals together.
+When a deeper valley appears during reconstruction, the solver can
+[restart from the relaxed minima](../example/pd111_ooh_neb/CONNECTIONS.md#when-a-rebuilt-band-develops-a-deeper-minimum).
+New intervals consume the existing pair budget. The offline example's
+`--defer-site-moves` option is unavailable in KMC.
+If a reconstructed band reaches its step allowance with a stationary
+peak and a residual within three times the force threshold, the solver
+can continue for one additional stage. The continuation ends early after
+24 steps without a smaller maximum force.
+One additional mesh refinement is available if the spacing or midpoint
+audit fails. All stages use the original acceptance criteria.
+For a chemical CI band on the original pair, a release can miss the
+pose tolerance because its force target is tighter than the input's.
+With unchanged contact identity the solver can relax a copy of the
+input at the release tolerance and compare the two minima. This
+[endpoint check](../example/pd111_ooh_neb/CONNECTIONS.md#comparing-endpoints-at-the-same-force-tolerance)
+keeps the original CI endpoints fixed and requires both sides to pass.
+Each parent can search up to thirteen pairs, reduced to one plus twice
+the configured refinement limit when that is smaller. An unseeded bond
+search that finds no verified link on its first interval can spend one
+of those slots on a fresh band with two extra images between the original
+inputs. Geometry vetoes and endpoint escapes suppress that retry. The solver can
+rebuild a denser mesh to satisfy the spacing check. It checks both downhill
+branches of a saddle, probes nominal diffusion sites for downhill motion,
+and retains intermediate minima. Only a direct result is eligible for the
+existing transition-state checks. Other outcomes are withheld. No local
+barrier is inserted automatically into a different reaction channel.
+
+The connection search can follow additional bond changes during relaxation.
+If a downhill branch reaches a distinct minimum, the solver can use it as a
+new endpoint and search the remaining intervals. The direct-rate checks
+still refer to the original reactant and product sites.
+
+The default anchored search uses Anderson mixing on the band and FIRE
+for final downhill verification. To test adaptive steepest descent for
+the two verification runs only, use the following options on a new run.
+
+```yaml
+optimization:
+  neb_optimizer: anchored
+  neb_optimizer_kwargs:
+    band_optimizer: anderson
+    downhill_optimizer: spectral
+  neb_climb_optimizer: null
+  neb_climb_optimizer_kwargs: null
+  neb_method: improvedtangent
+  neb_band_eval: images
+```
+
+`band_optimizer` accepts `anderson`, `fire`, `sd` or `spectral` for
+the initial ordinary and climbing stages. The solver still manages
+retries and continuations. `sd` takes a capped step along the NEB force.
+`spectral` adapts its length using consecutive force differences, with
+a fresh scale when the active images or climbing image change.
+`bond_precon: true` damps short light-atom stretches in the band updates
+for Anderson and either descent method. It defaults to `false` and
+cannot be enabled with FIRE. The independent `downhill_optimizer`
+accepts `fire` or `spectral`. The latter
+uses physical forces with no velocity, damps short bond stretches, and
+halves steps that increase energy. It switches to limited-memory BFGS
+near a basin. Near a shallow summit, a small force far from the intended
+anchor triggers a tighter finish at one quarter of the release tolerance.
+The endpoint is used only for verification and never attracts the atoms.
+The final distance and energy checks still apply. These options leave
+the early valley relaxations and the KMC rate safeguards in place.
+
+Image counts exclude both endpoints. For a fixed-count experiment set
+`bond.neb_n_images` and `diffusion.n_images`, disabling their respective
+spacing rules. For a variable mesh keep the spacing rules active. A supplied
+restart path defines its own initial count. See the [offline grid](../example/pd111_ooh_neb/optimizers.json)
+for controlled optimizer comparisons using a fixed pair.
+
+The anchored preset first runs short attempts of up to 45 steps per stage.
+After the fast retries, a stalled or unfinished band can use the remainder
+of `bond.neb_max_steps` or `diffusion.max_steps` beyond 45. A 1,000-step
+setting allows 955 continuation steps per stage. These allowances apply
+per segment. Earlier retries and separate minimum checks cost extra.
+When a continuation allowance is available, the efficient solver screens
+stalled climbs before continuation and screens fast direct candidates
+after the midpoint test. It starts with the higher-energy anchor and uses
+one-sided force differences (0.005 Å) on up to two mobile atoms that moved
+furthest between the endpoint and peak. This costs at most six force calls
+per side when the projected curvature is nonnegative. For negative curvature,
+it tests both signs of a displacement along the softest direction (at most
+0.12 Å). Only a downhill displacement may start a relaxation. The lower
+candidate must descend monotonically to a force below 0.0025 eV/Å or 5%
+of the band threshold, whichever is tighter, within 85 steps or the available
+continuation allowance. Its displacement must exceed the pose tolerance
+(0.25 Å) and its energy drop must exceed the configured prominence.
+`endpoint_escape` withholds this path and records the new pose in the
+solver's minimum callback. The original site and channel stay unchanged.
+This limited probe can miss an escape. Small negative curvature alone
+never invalidates an endpoint. Only an actual relaxation consumes a minimum
+check. The solver reserves four checks before a long continuation and skips
+the probe if no additional checks are available.
+
+The solver checks for missed minima near the peak and continues an
+unchanged band with FIRE, preserving the springs and the current climbing
+state. During continuation, `neb_intermediate_stagnation_steps` bounds
+the number of steps without a lower maximum force residual (default 100).
+The ordinary ASE energy stagnation trigger, FIRE rollback and valley
+recheck tolerances below apply to the standard workflow.
+
+The anchored solver uses the configured minimum-check interval (five when
+null), prominence and candidate limit (at most 16), and enforces an adjacent
+gap of at most 1.15 Å or the configured spacing guard, whichever is tighter.
+The climbing image and band must still meet the requested force threshold.
+A direct candidate that needed FIRE continuation gets a final connectivity
+test. Two copies displaced along the peak tangent relax without springs.
+Both must return within 0.25 Å of their respective endpoints at a force
+of at most 0.01 eV/Å or one fifth of the band threshold, whichever is
+tighter. These checks reserve two minimum-candidate slots. A trajectory
+that has already left its endpoint tolerance and fallen below that
+endpoint by more than the prominence can veto the path early.
+`unresolved_downhill` withholds the rate and leaves site stability undecided.
+
+An exploratory flank relaxation can suggest a different pair before the
+peak settles. If both final flank relaxations return to the original pair,
+one early split can be reconsidered. This requires remaining check capacity
+and a continuation allowance. The solver restores the exact input endpoints,
+preserves the peak as a seed, and adds images only on sides whose mean
+configuration-space spacing exceeds 80% of the gap limit. It solves a new
+climbing band with uniform springs, checks all residuals and missing midpoints,
+then releases two copies of the new peak using the same damped FIRE test
+as for other rescued direct paths. A fast quasi-Newton flank check alone
+cannot establish which endpoints a saddle connects.
+A confirmed valley, repeated split or registered composite veto precludes
+this retry. A changed pair is submitted for composite classification.
+The original reaction receives no barrier from a shortened path, even if
+the new segment converges. This can leave unclassified
+paths unavailable to KMC. See the stored band and channel diagnostics before
+interpreting a missing reaction.
+
+For offline recovery from a verified downhill release to a different minimum,
+`seed_neb_from_descent` keeps the summit and undisturbed side of a climbing
+band, resampling the other side in periodic arc length. Supply the frames
+in order from the displaced peak through the relaxed minimum. The returned
+seed has no cached energies. The new calculation is local to this pair.
+
+```python
+from ogkmc.sites.stability import BandSettings, run_anchored_neb, seed_neb_from_descent
+
+settings = BandSettings.efficient(start_climbing=True)
+seed = seed_neb_from_descent(
+    band, peak_index, release_frames, side="left", max_gap=settings.max_gap
+)
+[local] = run_anchored_neb(seed, calculator, settings)
+```
+
+Recheck both releases, topology and endpoint identities on the final band
+before using a local energy difference. Where the adsorbates are identical,
+keep their ordering consistent throughout a band. A new mapped interpolation
+can choose an equivalent ordering at the outset.
 
 `neb_geometry_guard_multiplier` controls the geometric rollback threshold for
 both diffusion and bond NEBs. The maximum adjacent-image atom displacement is
@@ -187,6 +367,11 @@ The default `3.0` therefore gives a 0.75 Å limit for the default 0.25 Å image
 spacing. Changing this multiplier does not change the dynamically selected
 number of images. It must be finite and greater than zero, and it is included
 in calculation-cache identities.
+
+### ASE optimizer workflow
+
+The following periodic inspection, rollback and stagnation rules apply to
+explicit `bfgs`, `fire` and `mdmin` workflows.
 
 `neb_intermediate_check_interval` inspects the initial band and every ten
 optimizer steps by default, during both ordinary NEB and CI-NEB. It is independent
@@ -274,6 +459,8 @@ the source stage and, for rollback, the checkpoint's maximum NEB force and
 optimizer step. It also records the total refinement count and configured
 limit.
 
+### Transition energy and rates
+
 The calculated transition energy remains the raw recorded value. At
 rate construction, both reversible directions use the same effective level,
 `max(E_ts, max(E_initial, E_final) + 0.1 eV)`. Thus the direction from the
@@ -281,14 +468,21 @@ higher-energy endpoint receives the 0.1 eV minimum while the opposite barrier
 also includes the endpoint energy difference; this preserves detailed energy
 consistency rather than independently forcing both directions to 0.1 eV.
 
-Bond NEB images whose energy is within 0.001 eV of either physical path
-endpoint are admitted after the finite-energy and reacting-block topology
-checks. This also applies to the molecular precursor endpoint of a gas-product
-reaction and to the endpoints of a refined NEB segment. The accepted condition,
-image index, endpoint energies, raw path barriers, tolerance, and minimum KMC
-barrier are recorded in `ts_energy_diagnostic` in `reaction.json` and the
-calculation cache. Energies below a path endpoint are recorded the same way.
-The configured NEB stages and TS vibrational calculations still run.
+Bond and diffusion checks compare the raw electronic peak with the higher of
+the two starting energies before applying any rate floor. This includes both
+the original endpoints and the endpoints of any refined segment. A gas-product
+reaction also checks the surface plus isolated gas reference and the physical
+precursor. A peak more than 0.001 eV below any of these levels leaves the
+search unresolved and receives no direct rate. The endpoints can still be
+stable. The same check applies to saved results on reuse.
+
+Energies within 0.001 eV of the higher endpoint are compatible with a vanishing
+barrier, subject to the usual convergence and connectivity checks. Bond events
+record the matched endpoints, raw energies, tolerance and rate floor in
+`ts_energy_diagnostic`. This tolerance is independent of intermediate-minimum
+prominence. The experimental `connect` solver requires each verified climbing
+image to be strictly above its own two minima. A measured downhill diffusion
+path is reported separately and does not count as a converged saddle.
 
 `neb_method` selects ASE's NEB force and tangent formulation for both the
 ordinary and climbing-image stages. Valid values are:
@@ -725,6 +919,33 @@ relaxes the molecule. The relaxed precursor becomes the physical endpoint of
 the bond NEB. For KMC thermodynamics, `energy_c` remains the sum of the empty
 surface and gas-phase energies. The separate precursor energy is stored as
 `energy_c_precursor` and `energies_ev.state_c_precursor` for diagnostics.
+
+#### Gas precursor release checks
+
+In the experimental `connect` workflow a release may pass through the
+relaxed precursor and continue away from the slab. The solver tries the
+ordinary geometry and contact test first. The additional check is confined
+to the original relaxed gas endpoint of a bond channel. It requires a
+force-converged release from the surface side, an intact detached molecule
+and a sampled crossing of the precursor's minimum molecule–slab distance
+within 0.075 Å and the configured minimum prominence in energy (0.025 eV
+in the Pd example). From the crossing onward, the contact list must stay
+unchanged, the molecule must remain at least that far away, and the
+slab/environment displacements and changes in internal distances must
+remain within 0.25 Å. The final separation must exceed the greater of
+`gas_precursor_distance + 1 Å` and `1.5 × gas_precursor_distance`.
+This heuristic treats translation and rotation of a detached molecule
+as part of the gas channel. It does not establish a bound molecular
+minimum. KMC keeps the original slab plus gas energy reference.
+
+When reconstructing a band, the solver keeps the release through the
+first verified crossing. To reach the original precursor it interpolates
+the detached molecule's rotation separately from its translation and
+internal distortions. This avoids an excursion into vacuum and reduces
+bond compression in a Cartesian interpolation. The observer retains the
+full measured release. The interpolated poses only initialize the band.
+
+#### Warm starts with lateral interactions
 
 When lateral interactions are enabled, diffusion and bond channels
 automatically retain the optimized no-neighbour NEB band as an internal

@@ -1,0 +1,110 @@
+[
+  {
+    "source": "diagnostics/bare_neb/bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso30_lat0/diagnostic.json",
+    "energies_ev": {
+      "state_ab": -452.3974333752456,
+      "state_c": -452.50605512678413,
+      "transition_raw": -451.74559275056015,
+      "state_c_gas_reference": null,
+      "gas_molecule": null
+    },
+    "reason": null,
+    "refinements": 1,
+    "last_refinement": {
+      "performed": true,
+      "policy": "highest_peak_nearest_minima_iterative_v4",
+      "refinement_count": 1,
+      "max_refinements": 10,
+      "trigger": "energy_stagnation",
+      "source_stage": "NEB",
+      "checkpoint_fmax_ev_per_ang": null,
+      "checkpoint_optimizer_steps": null,
+      "stagnation_steps": 100,
+      "optimizer_steps_at_detection": 240,
+      "peak_image_index": 13,
+      "left_state_image_index": 0,
+      "right_state_image_index": 17,
+      "refinement_initial_energy_ev": -452.397433705202,
+      "refinement_final_energy_ev": -452.47958394351247,
+      "replacement_interior_images": 26,
+      "replacement_max_endpoint_displacement_ang": 2.618653751160241,
+      "replacement_target_image_spacing_ang": 0.1,
+      "replacement_estimated_image_spacing_ang": 0.0969871759688978,
+      "replacement_image_count_limited_by": "distance",
+      "other_segments_refined": false
+    }
+  },
+  {
+    "source": "reactions/bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso30_lat1/reaction.json",
+    "energies_ev": {
+      "state_ab": -456.2374424817855,
+      "state_c": -456.37594109672017,
+      "state_c_precursor": null,
+      "state_c_gas_reference": null,
+      "gas_molecule": null,
+      "transition_raw": -455.5984856702044,
+      "transition_eff": -455.5984856702044
+    },
+    "reason": null,
+    "refinements": 1,
+    "last_refinement": {
+      "performed": true,
+      "policy": "highest_peak_nearest_minima_iterative_v4",
+      "refinement_count": 1,
+      "max_refinements": 10,
+      "trigger": "energy_stagnation",
+      "source_stage": "NEB",
+      "checkpoint_fmax_ev_per_ang": null,
+      "checkpoint_optimizer_steps": null,
+      "stagnation_steps": 100,
+      "optimizer_steps_at_detection": 284,
+      "peak_image_index": 15,
+      "left_state_image_index": 9,
+      "right_state_image_index": 17,
+      "refinement_initial_energy_ev": -456.2372973509566,
+      "refinement_final_energy_ev": -456.3548827184404,
+      "replacement_interior_images": 22,
+      "replacement_max_endpoint_displacement_ang": 2.2857155760724344,
+      "replacement_target_image_spacing_ang": 0.1,
+      "replacement_estimated_image_spacing_ang": 0.09937893809010584,
+      "replacement_image_count_limited_by": "distance",
+      "other_segments_refined": false
+    }
+  },
+  {
+    "source": "diagnostics/invalid_bond/O=O+(H)~(H)O(O)-98756bcdf0a279e9/bond_iso30_lat2/reaction.json",
+    "energies_ev": {
+      "state_ab": -465.25769542431146,
+      "state_c": -465.55106273176466,
+      "state_c_gas_reference": null,
+      "gas_molecule": null,
+      "transition_raw": null,
+      "transition_eff": null
+    },
+    "reason": "BondNEBNotConvergedError: NEB did not converge: fmax=0.05 eV/\u00c5 not reached in 1000 steps.",
+    "refinements": 10,
+    "last_refinement": {
+      "performed": true,
+      "policy": "highest_peak_nearest_minima_iterative_v4",
+      "refinement_index": 10,
+      "max_refinements": 10,
+      "trigger": "energy_stagnation",
+      "source_stage": "NEB",
+      "checkpoint_fmax_ev_per_ang": null,
+      "checkpoint_optimizer_steps": null,
+      "stagnation_steps": 100,
+      "optimizer_steps_at_detection": 2521,
+      "peak_image_index": 13,
+      "left_state_image_index": 0,
+      "right_state_image_index": 20,
+      "refinement_initial_energy_ev": -465.27243955667564,
+      "refinement_final_energy_ev": -465.71014337290313,
+      "replacement_interior_images": 25,
+      "replacement_max_endpoint_displacement_ang": 2.5326252743570055,
+      "replacement_target_image_spacing_ang": 0.1,
+      "replacement_estimated_image_spacing_ang": 0.09740866439834636,
+      "replacement_image_count_limited_by": "distance",
+      "other_segments_refined": false
+    }
+  }
+]

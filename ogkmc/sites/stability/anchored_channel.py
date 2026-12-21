@@ -1,0 +1,168 @@
+"""Default highest-segment CI search for bond and diffusion channels."""
+
+from dataclasses import replace
+from typing import Any
+
+from ogkmc.io.atoms import copy_atoms_with_results
+from ogkmc.sites.stability.anchored import BandSettings, _delta, _norm, run_anchored_neb
+from ogkmc.sites.stability.neb import NEBRunResult
+
+
+def solve_channel(
+    images,
+    calculator,
+    *,
+    purpose,
+    fmax,
+    steps,
+    spring,
+    interpolation,
+    start_climbing,
+    spacing_limit,
+    max_refinements,
+    max_checks,
+    interval,
+    stagnation_steps,
+    prominence,
+    retain_path,
+    verbose,
+    refinement_callback,
+    minimum_callback,
+    error,
+    band_optimizer="anderson",
+    downhill_optimizer="fire",
+    bond_precon=False,
+):
+    """Search under the caller's lease and return only a direct, verified path.
+
+    A local maximum on a reanchored segment has a different reference pair.
+    Send its parent to the registered-intermediate classifier. An unclassified
+    shortened path also stays out of the original channel's rate index.
+    """
+    preset = BandSettings.efficient(start_climbing=start_climbing, reuse_curvature=True)
+    settings = replace(
+        preset,
+        scope="highest",
+        # Allow a fresh band to settle before choosing the peak. A changed
+        # mesh must also pass the ordinary gate before climbing resumes.
+        relax_before_split=True,
+        climb_hold=2,
+        repair_climb_gap=True,
+        optimizer=band_optimizer,
+        downhill_optimizer=downhill_optimizer,
+        bond_precon=bond_precon,
+        fmax=fmax,
+        steps=min(preset.steps, steps),
+        continuation_steps=max(0, steps - preset.steps),
+        stagnation_steps=stagnation_steps or preset.stagnation_steps,
+        spring=spring,
+        interpolation=interpolation,
+        interval=interval or preset.interval,
+        prominence=prominence,
+        max_checks=min(preset.max_checks, max_checks),
+        max_gap=min(preset.max_gap, spacing_limit) if spacing_limit else preset.max_gap,
+    )
+    start, end = images[0].copy(), images[-1].copy()
+    minima = {}
+    checks: list[dict[str, Any]] = []
+    splits = 0
+    nsteps = 0
+    parent = None
+
+    def save_minimum(label, index, atoms):
+        minima[label, index] = atoms
+
+    def save(segment):
+        nonlocal parent
+        parent = segment
+        # The outer error handler retains these snapshots on a failed path.
+        images[:] = [copy_atoms_with_results(a) for a in segment.path]
+        if verbose:
+            print(
+                f"  [anchored] {purpose} {segment.label} {segment.status} "
+                f"fmax={segment.fmax:.5f} steps={nsteps} peak={segment.peak}"
+            )
+        if minimum_callback is None:
+            return
+        for row in checks:
+            if not row["accepted"] or row["label"] != segment.label:
+                continue
+            idx = row.get("valley", row.get("flank"))
+            key = segment.label + ("_flank" if "flank" in row else "")
+            minimum_callback(segment.path[idx], minima[key, idx], segment.path, dict(row))
+
+    def record(row):
+        nonlocal nsteps, splits
+        if verbose and "continuation" in row:
+            print(
+                f"  [anchored] {purpose} {row['label']} continuing with {row['optimizer']} "
+                f"fmax={row['force']:.5f} allowance={row['steps']}"
+            )
+        if row.get("step", 0) or row.get("local_step", 0):
+            nsteps += 1
+        if (
+            "valley" in row
+            or "flank" in row
+            or "downhill_endpoint" in row
+            or ("endpoint_probe" in row and "relax_steps" in row)
+        ):
+            checks.append(dict(row))
+        if "bracket" not in row:
+            return
+        if parent is None or parent.label != row["label"]:
+            raise RuntimeError("Missing anchored parent segment")
+        splits += 1
+        if splits > max_refinements:
+            raise error("Anchored refinement limit exceeded")
+        left, right = row["bracket"]
+        label = parent.label + ("_flank" if "anchor_source" in row else "")
+        a = parent.path[0] if left == 0 else minima[label, left]
+        b = parent.path[-1] if right == len(parent.path) - 1 else minima[label, right]
+        if refinement_callback is not None:
+            refinement_callback(
+                copy_atoms_with_results(a),
+                copy_atoms_with_results(b),
+                dict(
+                    performed=True,
+                    policy="anchored",
+                    refinement_index=splits,
+                    max_refinements=max_refinements,
+                    trigger=row.get("anchor_source", "valley"),
+                    source_stage="climb" if parent.climb else "ordinary",
+                    peak_image_index=row["peak"],
+                    left_state_image_index=left,
+                    right_state_image_index=right,
+                    stalled_profile_energies_ev=parent.energies.tolist(),
+                    refinement_initial_energy_ev=float(a.get_potential_energy()),
+                    refinement_final_energy_ev=float(b.get_potential_energy()),
+                    other_segments_refined=False,
+                ),
+            )
+
+    [leaf] = run_anchored_neb(
+        images, calculator, settings, record=record, save=save, save_minimum=save_minimum
+    )
+    if leaf.status != "converged" or not leaf.climb or leaf.fmax > fmax:
+        raise error(f"Anchored {purpose}: {leaf.status}, fmax={leaf.fmax:.6g}")
+    if (
+        (splits and not (splits == 1 and leaf.original_pair_rechecked))
+        or _norm(_delta(start, leaf.path[0])) > 1e-7
+        or _norm(_delta(end, leaf.path[-1])) > 1e-7
+    ):
+        raise error(
+            "Anchored search found a different pair of minima. Local barrier withheld from the original KMC channel."
+        )
+    energies = leaf.energies.tolist()
+    return NEBRunResult(
+        atoms_ts=copy_atoms_with_results(leaf.path[leaf.peak]),
+        energy_ts=energies[leaf.peak],
+        transition_index=leaf.peak,
+        n_interior=len(leaf.path) - 2,
+        optimizer_steps=nsteps,
+        path_images=leaf.path if retain_path else None,
+        path_energies=energies if retain_path else None,
+        climb_performed=True,
+        minimum_checks=checks,
+        minimum_check_count=len(checks),
+        minimum_candidate_limit_reached=len(checks) >= settings.max_checks,
+    )

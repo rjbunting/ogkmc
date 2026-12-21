@@ -1,0 +1,45 @@
+{
+  "h_tight": {
+    "input": "h_tight",
+    "reaction": "H hop",
+    "source": "diffusion/(H)-6e22bc4d0ecdf92a/diff_iso1_lat1",
+    "budget": 180,
+    "settings": {
+      "images": 5,
+      "steps": 40,
+      "retry": false,
+      "verify_mesh": true,
+      "interpolation": "linear",
+      "fmax": 0.015,
+      "scope": "all"
+    }
+  },
+  "oxygen_mesh": {
+    "input": "oxygen_hop",
+    "reaction": "O2 hop",
+    "source": "diffusion/O=O-a41af84d453ceaad/diff_iso13_lat0",
+    "budget": 180,
+    "settings": {
+      "images": 5,
+      "steps": 40,
+      "retry": false,
+      "verify_mesh": true,
+      "interpolation": "linear",
+      "fmax": 0.05,
+      "scope": "all"
+    }
+  },
+  "motion_peak": {
+    "input": "motion_peak",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 40,
+      "maxstep": 0.04,
+      "start_climbing": true,
+      "steps": 36,
+      "verify_mesh": true,
+      "scope": "all"
+    },
+    "budget": 100
+  }
+}

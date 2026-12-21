@@ -155,11 +155,11 @@ percent-escaped tokens. The `ogkmc_extxyz_string_arrays` comment metadata
 retains original values and types; OGKMC restores them when loading structures
 or cached results. Standard EXTXYZ readers can open the files directly.
 
-An accepted bond NEB image with endpoint-like or below-endpoint energy has a
-`ts_energy_diagnostic` entry in `reaction.json`. It records the energy condition
-and the minimum KMC barrier while `valid` remains `true`. The raw transition
-energy and barriers remain available alongside the effective energies and KMC
-barriers; these reactions are stored in the normal reaction tree.
+An accepted bond NEB image within 0.001 eV of the highest endpoint has a
+`ts_energy_diagnostic` entry in `reaction.json`. It records the raw energy
+condition and the minimum KMC barrier. A bond or diffusion peak farther below
+an endpoint leaves the search unresolved. No direct rate is assigned and the
+saved diagnostic retains the raw energy.
 
 For a gas-product bond reaction, OGKMC stores the thermodynamic C state as two
 independent calculation inputs. `state_c_gas_reference.extxyz` contains the

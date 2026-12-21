@@ -1,0 +1,61 @@
+{
+  "clean": {
+    "parts": [
+      [
+        "mix_bare",
+        "AL"
+      ],
+      [
+        "motion_peak",
+        "A"
+      ],
+      [
+        "dense_motion",
+        "A_1_"
+      ],
+      [
+        "dense_motion",
+        "A_2_"
+      ]
+    ],
+    "seeds": [
+      "auto"
+    ]
+  },
+  "clean_lbfgs": {
+    "parts": [
+      [
+        "mix_bare",
+        "AL"
+      ],
+      [
+        "motion_lb",
+        "A"
+      ],
+      [
+        "dense_motion",
+        "A_1_"
+      ],
+      [
+        "dense_motion",
+        "A_2_"
+      ]
+    ]
+  },
+  "with_neighbors": {
+    "parts": [
+      [
+        "heldout",
+        "AL"
+      ],
+      [
+        "heldout_lb",
+        "A"
+      ],
+      [
+        "heldout",
+        "ARR"
+      ]
+    ]
+  }
+}

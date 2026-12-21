@@ -1,0 +1,254 @@
+{
+  "lb2": {
+    "input": "bond_iso30_lat1_local",
+    "settings": {
+      "spring": 2.0,
+      "steps": 45,
+      "optimizer": "lbfgs",
+      "alpha": 15.0,
+      "maxstep": 0.14,
+      "switch_force": 0.2,
+      "scope": "all"
+    }
+  },
+  "lb5": {
+    "input": "bond_iso30_lat1_local",
+    "settings": {
+      "spring": 5.0,
+      "steps": 45,
+      "optimizer": "lbfgs",
+      "alpha": 15.0,
+      "maxstep": 0.14,
+      "switch_force": 0.2,
+      "scope": "all"
+    }
+  },
+  "fire2": {
+    "input": "bond_iso30_lat1_local",
+    "settings": {
+      "spring": 2.0,
+      "optimizer": "fire",
+      "steps": 15,
+      "alpha": 15.0,
+      "maxstep": 0.14,
+      "switch_force": 0.2,
+      "scope": "all"
+    }
+  },
+  "fire5": {
+    "input": "bond_iso30_lat1_local",
+    "settings": {
+      "spring": 5.0,
+      "optimizer": "fire",
+      "steps": 15,
+      "alpha": 15.0,
+      "maxstep": 0.14,
+      "switch_force": 0.2,
+      "scope": "all"
+    }
+  },
+  "baseline": {
+    "input": "bond_iso30_lat1_local",
+    "settings": {
+      "spring": 5.0,
+      "optimizer": "example",
+      "dynamic": false,
+      "switch_force": 0.05,
+      "steps": 15,
+      "alpha": 15.0,
+      "maxstep": 0.14,
+      "scope": "all"
+    }
+  },
+  "bare": {
+    "input": "bare_seed",
+    "settings": {
+      "spring": 3.0,
+      "images": 3,
+      "optimizer": "lbfgs",
+      "alpha": 15.0,
+      "maxstep": 0.14,
+      "switch_force": 0.2,
+      "scope": "all"
+    }
+  },
+  "drift": {
+    "input": "drift",
+    "settings": {
+      "spring": 3.0,
+      "images": 3,
+      "optimizer": "lbfgs",
+      "alpha": 15.0,
+      "maxstep": 0.14,
+      "switch_force": 0.2,
+      "scope": "all"
+    }
+  },
+  "cold": {
+    "input": "bare_pair",
+    "settings": {
+      "spring": 3.0,
+      "images": 3,
+      "optimizer": "lbfgs",
+      "alpha": 15.0,
+      "maxstep": 0.14,
+      "switch_force": 0.2,
+      "scope": "all"
+    }
+  },
+  "mix_bare": {
+    "input": "bare_seed",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.4,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "all"
+    }
+  },
+  "mix_cold": {
+    "input": "bare_pair",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.35,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "all"
+    }
+  },
+  "mix_lat": {
+    "input": "bond_iso30_lat1_local",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.35,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "all"
+    }
+  },
+  "dense_lat": {
+    "input": "dense_lat",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.075,
+      "switch_force": 0.5,
+      "spring": 3.0,
+      "images": 7,
+      "start_climbing": true,
+      "steps": 36,
+      "scope": "all"
+    }
+  },
+  "dense_bare": {
+    "input": "dense_bare",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.075,
+      "switch_force": 0.5,
+      "spring": 3.0,
+      "images": 7,
+      "start_climbing": true,
+      "steps": 36,
+      "scope": "all"
+    }
+  },
+  "heldout": {
+    "input": "heldout",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.4,
+      "spring": 3.0,
+      "steps": 40,
+      "scope": "all"
+    }
+  },
+  "repair": {
+    "input": "bare_restart",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.05,
+      "switch_force": 0.4,
+      "spring": 3.0,
+      "steps": 35,
+      "start_climbing": true,
+      "scope": "all"
+    }
+  },
+  "auto": {
+    "input": "bare_seed",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.4,
+      "spring": 3.0,
+      "steps": 60,
+      "retry": true,
+      "refine_on_retry": false,
+      "scope": "all"
+    }
+  },
+  "direct": {
+    "input": "bare_full",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.1,
+      "switch_force": 0.4,
+      "spring": 3.0,
+      "steps": 45,
+      "retry": true,
+      "images": 5,
+      "refine_on_retry": false,
+      "scope": "all"
+    }
+  },
+  "dense_motion": {
+    "input": "dense_motion",
+    "settings": {
+      "optimizer": "anderson",
+      "alpha": 20.0,
+      "maxstep": 0.075,
+      "switch_force": 0.5,
+      "spring": 3.0,
+      "images": 3,
+      "start_climbing": true,
+      "steps": 40,
+      "dynamic": false,
+      "scope": "all"
+    }
+  },
+  "motion_lb": {
+    "input": "motion_lb",
+    "settings": {
+      "start_climbing": true,
+      "optimizer": "lbfgs",
+      "alpha": 45,
+      "maxstep": 0.05,
+      "steps": 40,
+      "scope": "all"
+    }
+  },
+  "heldout_lb": {
+    "input": "heldout_lb",
+    "settings": {
+      "start_climbing": true,
+      "optimizer": "lbfgs",
+      "alpha": 45,
+      "maxstep": 0.05,
+      "steps": 40,
+      "scope": "all"
+    }
+  }
+}

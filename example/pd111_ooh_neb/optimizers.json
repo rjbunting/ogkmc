@@ -1,0 +1,41 @@
+{
+  "cold": {
+    "input": "bare_pair",
+    "budget": 135,
+    "settings": {
+      "steps": 180,
+      "verify_mesh": true,
+      "max_checks": 0,
+      "max_splits": 0,
+      "switch_force": 0.5,
+      "active_fraction": 0.18,
+      "reuse_points": true,
+      "refine_on_retry": false,
+      "keep_stationary_peak": true
+    },
+    "vary": {
+      "optimizer": ["anderson", "fire", "sd", "spectral", "lbfgs"],
+      "images": [3, 5]
+    }
+  },
+  "damped": {
+    "input": "bare_pair",
+    "budget": 135,
+    "settings": {
+      "steps": 180,
+      "verify_mesh": true,
+      "max_checks": 0,
+      "max_splits": 0,
+      "switch_force": 0.5,
+      "active_fraction": 0.18,
+      "reuse_points": true,
+      "refine_on_retry": false,
+      "keep_stationary_peak": true,
+      "bond_precon": true
+    },
+    "vary": {
+      "optimizer": ["anderson", "sd", "spectral"],
+      "images": [3, 5]
+    }
+  }
+}

@@ -113,7 +113,19 @@ def build_surface(
             f"{primary}({hkl_str}) [{crystal_structure.upper()}]."
         )
 
-    slab_ase = AseAtomsAdaptor.get_atoms(slabs[0])
+    slab = slabs[0]
+    if not orthogonalise and crystal_structure == "fcc" and tuple(miller_index) == (1, 1, 1):
+        # Some pymatgen versions leave a 2x2 fcc(111) repeat in the slab.
+        # Rounding the requested size in units of that repeat turns the
+        # Pd(111) example into a 6x6 slab. Only reduce in-plane repeats,
+        # never the number of layers or the vacuum height.
+        primitive = slab.get_primitive_structure(tolerance=1.0e-3)
+        if len(primitive) < len(slab):
+            area = np.linalg.norm(np.cross(*slab.lattice.matrix[:2]))
+            reduced_area = np.linalg.norm(np.cross(*primitive.lattice.matrix[:2]))
+            if np.isclose(area / reduced_area, len(slab) / len(primitive), rtol=1.0e-8):
+                slab = primitive
+    slab_ase = AseAtomsAdaptor.get_atoms(slab)
     assert isinstance(slab_ase, Atoms)
     set_full_pbc_if_cell(slab_ase)
 

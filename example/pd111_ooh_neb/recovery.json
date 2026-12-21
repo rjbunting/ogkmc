@@ -1,0 +1,89 @@
+{
+  "resume_settle_ooh_other": {
+    "input": "resume_settle_ooh_other",
+    "reaction": "O2+H",
+    "parent": "settle_ooh_other",
+    "band": "AP",
+    "budget": 111,
+    "settings": {
+      "start_climbing": true,
+      "verify_mesh": true,
+      "alpha": 12.0,
+      "active_fraction": 0.2,
+      "fit_active": true,
+      "maxstep": 0.06,
+      "steps": 50,
+      "reuse_points": true
+    }
+  },
+  "resume_pair20": {
+    "input": "resume_pair20",
+    "reaction": "O+O",
+    "parent": "pair20",
+    "band": "A",
+    "budget": 49,
+    "settings": {
+      "start_climbing": true,
+      "verify_mesh": true,
+      "alpha": 15.0,
+      "active_fraction": 0.2,
+      "fit_active": true,
+      "maxstep": 0.06,
+      "steps": 50,
+      "reuse_points": true
+    }
+  },
+  "resume_arc_bond_ooh_other": {
+    "input": "resume_arc_bond_ooh_other",
+    "reaction": "O2+H",
+    "parent": "arc_bond_ooh_other",
+    "band": "AP",
+    "budget": 70,
+    "settings": {
+      "start_climbing": true,
+      "verify_mesh": true,
+      "alpha": 15.0,
+      "active_fraction": 0.2,
+      "fit_active": true,
+      "maxstep": 0.06,
+      "steps": 50,
+      "reuse_points": true
+    }
+  },
+  "lbfgs_settle_ooh_other": {
+    "input": "resume_settle_ooh_other",
+    "reaction": "O2+H",
+    "parent": "settle_ooh_other",
+    "band": "AP",
+    "budget": 111,
+    "settings": {
+      "start_climbing": true,
+      "verify_mesh": true,
+      "alpha": 25.0,
+      "active_fraction": 0.2,
+      "fit_active": false,
+      "maxstep": 0.04,
+      "steps": 50,
+      "reuse_points": true,
+      "optimizer": "lbfgs"
+    }
+  },
+  "lbfgs_pair20": {
+    "input": "resume_pair20",
+    "reaction": "O+O",
+    "parent": "pair20",
+    "band": "A",
+    "budget": 49,
+    "settings": {
+      "start_climbing": true,
+      "verify_mesh": true,
+      "alpha": 25.0,
+      "active_fraction": 0.2,
+      "fit_active": false,
+      "maxstep": 0.04,
+      "steps": 50,
+      "reuse_points": true,
+      "optimizer": "lbfgs"
+    }
+  }
+}

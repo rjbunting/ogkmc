@@ -20,6 +20,7 @@ from ase.neighborlist import NeighborList, natural_cutoffs
 
 from ogkmc.sites.identity import member_identifier
 from ogkmc.io.atoms import copy_atoms_with_results
+from ogkmc.sites.stability.transition_energy import stored_peak_is_valid
 
 
 DIRECT_EVENT_ELEMENTARY = "elementary"
@@ -40,6 +41,7 @@ def direct_event_is_admissible(lateral_class: Any) -> bool:
     return (
         getattr(lateral_class, "direct_event_status", None)
         != DIRECT_EVENT_COMPOSITE
+        and (getattr(lateral_class, "stable", None) is not True or stored_peak_is_valid(lateral_class))
     )
 
 

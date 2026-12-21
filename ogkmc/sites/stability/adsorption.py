@@ -796,6 +796,8 @@ def _check_connectivity_stable(
     *,
     relevant_indices: set[int] | None = None,
     n_lat: int = 0,
+    separate_fragments: tuple[range, range] | None = None,
+    reference_slab: Atoms | None = None,
 ) -> None:
     """Raise a :class:`SiteStabilityError` subclass if bond topology changed.
 
@@ -822,6 +824,15 @@ def _check_connectivity_stable(
         produce a more informative error message distinguishing whether a
         bond change involved the lateral neighbours or the site under test.
         Default ``0`` (no distinction made).
+    separate_fragments : pair of ranges, optional
+        ASE atom indices of two independently placed reactants. The target
+        topology has no bonds between them, even when their unrelaxed
+        placement puts atoms inside the neighbor cutoff.
+        By default all contacts in the seed are retained.
+    reference_slab : Atoms, optional
+        Original slab before a different endpoint displaced its atoms.
+        An extra seed contact to the reacting group may disappear only
+        if the relaxed surface coordination matches this reference.
 
     Raises
     ------
@@ -844,6 +855,15 @@ def _check_connectivity_stable(
                        relevant_indices=relevant_indices)
     after  = _bond_set(atoms_after,  nl_mult=nl_mult,
                        relevant_indices=relevant_indices)
+    if separate_fragments is not None:
+        # Compare the final structure to A + B. A transient close contact
+        # in the seed is harmless only if it vanishes during relaxation.
+        # A cross-fragment bond remaining in "after" must still be rejected.
+        left, right = separate_fragments
+        before = {
+            pair for pair in before
+            if pair.isdisjoint(left) or pair.isdisjoint(right)
+        }
 
     added   = after  - before
     removed = before - after
@@ -852,6 +872,20 @@ def _check_connectivity_stable(
     ads_set  = set(range(n_slab, n_slab + n_ads))
     lat_set  = set(range(n_slab, n_slab + n_lat))         # lateral neighbours
     site_set = set(range(n_slab + n_lat, n_slab + n_ads)) # site's own atoms
+
+    if reference_slab is not None and removed and not added:
+        # C is placed at its graph coordinates on the slab relaxed with A+B.
+        # A displaced metal atom can introduce a spurious extra contact.
+        # Keep all molecular and spectator checks, including mixed contacts.
+        def site_surface(pair):
+            return bool(pair & site_set) and min(pair) < n_slab
+
+        if all(site_surface(pair) for pair in removed):
+            reference = atoms_before.copy()
+            reference.positions[:n_slab] = reference_slab.positions[:n_slab]
+            expected = _bond_set(reference, nl_mult=nl_mult, relevant_indices=relevant_indices)
+            if {b for b in expected if site_surface(b)} == {b for b in after if site_surface(b)}:
+                return
 
     # Only classify bond changes that involve at least one adsorbate atom.
     # Pure slab-slab bonds are intentionally excluded: ML potentials naturally

@@ -1,0 +1,13 @@
+{
+  "motion_downhill": {
+    "input": "motion_downhill",
+    "reaction": "O2+H",
+    "budget": 140,
+    "settings": {
+      "scope": "highest",
+      "steps": 35,
+      "retry": true,
+      "verify_mesh": true
+    }
+  }
+}

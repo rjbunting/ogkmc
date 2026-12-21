@@ -130,9 +130,10 @@ NN_DISTANCE: float = 2.5
 #: :func:`ogkmc.sites.adsorbate.find_adsorbate_sites`.
 MAX_PAIR_SHELLS: int = 10
 
-#: Default tolerance (Å) when matching surface anchor-pair distances to
-#: intramolecular distances in :func:`ogkmc.sites.adsorbate.find_adsorbate_sites`.
-BOND_TOLERANCE: float = 0.4
+#: Initial anchor-pair matching tolerance (Å). Off-centre adsorption can
+#: shorten a pair's separation considerably relative to ideal site centres.
+#: Relaxed connectivity and force thresholds are independent of this value.
+BOND_TOLERANCE: float = 1.6
 
 # ---------------------------------------------------------------------------
 # Stability pruning
@@ -321,6 +322,9 @@ NEB_MAX_STEPS: int = 200
 #: After ordinary NEB convergence, refine the highest-energy image with
 #: climbing-image NEB (CI-NEB) so it converges onto the saddle point.
 NEB_CLIMB: bool = True
+
+#: Numerical allowance in eV for a raw TS indistinguishable from an endpoint.
+NEB_ENDPOINT_ENERGY_TOLERANCE: float = 1.0e-3
 
 #: Minimum activation barrier used by reversible KMC rates.  The common
 #: effective TS level applies this floor while preserving detailed energy

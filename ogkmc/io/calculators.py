@@ -78,6 +78,9 @@ class CalculatorConfigError(ValueError):
 class CalculatorPool:
 	"""Thread-safe pool with a pool-wide limit on active calculator leases."""
 
+	# Optional only for initial screening of independent, detached geometries.
+	parallel_screening: bool = False
+
 	def __init__(self, calculators: list[Any], *, max_workers: int | None = None):
 		if not calculators:
 			raise CalculatorConfigError("CalculatorPool requires at least one calculator")
@@ -258,6 +261,28 @@ class CalculatorPool:
 			for calc in acquired:
 				self._queue.put(calc)
 			self._release_permits(n)
+
+
+def parallel_screening_enabled(calculator) -> bool:
+	"""Only independent outer tasks may occupy the shared executor."""
+	return (
+		isinstance(calculator, CalculatorPool)
+		and calculator.parallel_screening
+		and calculator.max_workers > 1
+		and not calculator_batch_active()
+	)
+
+
+def screen_independent(calculator, evaluate, candidates):
+	"""Gather before any caller mutates its shared graph, preserving input order."""
+	if not parallel_screening_enabled(calculator):
+		return map(evaluate, candidates)
+
+	def worker(candidate):
+		with calculator_batch_context():
+			return evaluate(candidate)
+
+	return calculator.gather([calculator.submit(worker, candidate) for candidate in candidates])
 
 
 @contextmanager

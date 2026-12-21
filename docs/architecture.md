@@ -142,32 +142,19 @@ neighbors, so removing different molecules cannot reuse one removal energy.
 
 ### Diffusion
 
-Diffusion connects two placements of the same species. OGKMC first relaxes
-state A and state B. It then optimizes an ordinary NEB band to obtain the
-transition-state energy. CI-NEB refines that transition only when both raw
-ordinary directional barriers are at least 0.1 eV. Finally, OGKMC derives the
-forward and reverse rates from one effective transition-state level, preserving
-energy consistency when it applies the minimum barrier floor.
+Diffusion connects two placements of the same species. OGKMC relaxes
+the two endpoints, then starts ordinary NEB. The default anchored solver
+checks for valleys after initial relaxation and around the climbing
+handoff. It selects the nearest relaxed minima around the highest interior
+image and continues only within that interval. This can repeat when a
+new minimum appears. The same rule applies to bond changes.
+
+A climbing image on a shortened path belongs to its local minima. The
+classifier can identify a composite event, and a shortened path cannot
+supply the parent rate. For a verified direct event, forward and reverse
+rates use one common effective transition-state level with the rate floor.
 Lateral graph matching preserves the ordered A/B endpoint roles of cached
-energies; each matched member still supports both firing directions.
-
-If the ordinary band goes 100 optimizer steps without lowering its least
-energetic interior image, OGKMC inspects the electronic-energy profile for
-intermediate minima. It brackets the band's highest-energy image with the
-nearest minimum on each side, optimizes the selected interior state or states
-(already-optimized original endpoints are reused), and runs a fresh standard
-NEB between them. The replacement band is eligible for the same check, up to
-`optimization.neb_intermediate_max_refinements` times (default 10). Other
-minima and path segments are not refined. The final shortened band supplies
-the transition state, but diffusion rates remain referenced to the original A
-and B endpoint energies.
-
-The distance guard also triggers this check immediately after restoring the
-lowest-force geometrically valid band, including during CI-NEB. The restored
-profile, not the rejected geometry, supplies the minima. If none bracket the
-highest peak, normal reduced-step rollback continues. Once the configured
-refinement limit is reached, subsequent rollbacks only restore and restart the
-current replacement band.
+energies. Each matched member still supports both firing directions.
 
 For a lateral environment containing neighboring adsorbates, the reaction
 evaluator first obtains an optimized band for the corresponding no-neighbor
@@ -233,10 +220,9 @@ labels from colliding in reaction documents and vibration-cache directories.
 Append-mode output retains legacy paths by reading identity from their metadata;
 this does not migrate an old chemical network into the new identity policy.
 
-Bond NEBs use the same single highest-peak segment refinement. Its final
-transition state is still reported as the barrier for the original reversible
-`A + B <=> C` event, with electronic and free energetics referenced to the
-original A+B and C states rather than the selected intermediate minima.
+A bond NEB must retain the original A+B and C endpoints to assign their
+direct rate. The optional complete-connection workflow can instead search
+additional intervals to classify a path involving intermediate minima.
 
 ## Lateral interaction range
 
