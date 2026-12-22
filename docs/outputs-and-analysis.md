@@ -187,6 +187,25 @@ Failure folders retain every available initial, converged, or last-known
 endpoint and automatically retain both the initial and final NEB bands,
 regardless of the successful-run `persist_neb_path` setting.
 
+During KMC, the writer saves diagnostics when it first encounters an invalid
+adsorption, diffusion or bond class. It preserves the original discovery step
+when new information arrives and replaces only the affected files. For
+example, changing one minimum check updates its candidate JSON, the list in
+`minimum_checks/results.json` and the containing reaction document. Unchanged
+geometries keep their existing files.
+
+After initialization, KMC queues newly discovered and changed classes for
+the end of the step. Equivalent members share one queue entry. Expansion
+also checks newly added sites. Routine steps skip the historical list of
+invalid classes. The failure handler still checks the full network so it
+can save available diagnostics from an interrupted calculation.
+
+On restart, the initial pass compares the checkpoint diagnostics with the
+files on disk. It restores missing files from available snapshots and
+metadata. Later updates use in-memory comparisons, so deleting a file during
+a run will typically leave it missing until the next restart. These checks
+do not trigger new energy or barrier calculations.
+
 Bare (no lateral interactions) calculations used only to initialize bond and
 diffusion NEBs are saved under
 `diagnostics/bare_neb/bond/<process>/bond_isoX_latY/` and
@@ -246,17 +265,24 @@ reconstructible graph caches. On resume, it rebuilds the calculators from the
 current configuration and rebuilds `surface_apsp`, surface-shell BFS data, and
 geometry lookup arrays only when they are needed.
 
-To continue the same run, keep `output.dir` unchanged and set `resume_from`:
+Keep `output.dir` unchanged and rerun the same YAML. OGKMC automatically
+checks the file it writes. A missing checkpoint permits a fresh start only
+when there are no existing managed outputs.
 
 ```yaml
 checkpoint:
   enabled: true
   path: ./runs/my_run/checkpoint.pkl
   every_n_steps: 100
-  resume_from: ./runs/my_run/checkpoint.pkl
+kmc:
+  n_steps: 10000
 ```
 
-Continuation semantics are cumulative:
+At checkpoint step 6,500 this configuration requests 3,500 more events.
+At or beyond step 10,000 the run reconciles outputs and records a zero-event
+segment. The saved step, RNG state and simulated clock remain unchanged.
+The run summary reports `initial_step`, `target_step` and `final_step`.
+`steps_executed` counts events in this invocation. Event totals are cumulative.
 
 - `events.jsonl` is reconciled to the checkpoint's committed prefix, removing
   only a crash tail, and new events are then appended. Retained event steps
@@ -283,6 +309,10 @@ Continuation semantics are cumulative:
 - the stored RNG state resumes the same random stream,
 - the run manifest adds a continuation segment under the same UUID.
 
+New checkpoints also retain the order of sites in the sampling tree after
+network growth. Older checkpoints lack that order and can select a different
+event after growth.
+
 Configured resume does not allocate one Python history tuple per committed
 event. It carries an `events.jsonl`-backed history view and stores only the
 not-yet-synced continuation suffix in memory; that suffix is released whenever
@@ -302,9 +332,9 @@ trajectory frames. A trajectory shorter than a recorded committed byte boundary
 is rejected. Final-frame marking preserves existing checkpoint byte boundaries.
 
 Scientific settings must match the checkpoint. The explicit safe-change
-allowlist is limited to `kmc.n_steps`, `kmc.log_every`, `output.log_level`, and
-the `checkpoint.enabled`, `checkpoint.path`, `checkpoint.every_n_steps`, and
-`checkpoint.resume_from` lifecycle fields, plus the documented ISAAC export
+allowlist is limited to `kmc.n_steps`, `kmc.log_every`, `output.log_level`,
+`checkpoint.enabled`, `checkpoint.path` and `checkpoint.every_n_steps`,
+plus the documented ISAAC export
 settings. The fingerprint content-hashes resolvable calculator artifacts,
 including directory-valued inputs, and checks installed external
 calculator-package versions. It records the OGKMC source digest and version for

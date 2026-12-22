@@ -8,11 +8,10 @@ output:
   log_level: INFO
 
 checkpoint:
+  # Rerun this YAML to continue to the total step count in kmc.n_steps.
   enabled: true
   path: ./runs/co_adsorption_diffusion_cu111_uma/checkpoint.pkl
   every_n_steps: 100
-  # To continue the same trajectory, uncomment:
-  # resume_from: ./runs/co_adsorption_diffusion_cu111_uma/checkpoint.pkl
 
 structure:
   kind: surface

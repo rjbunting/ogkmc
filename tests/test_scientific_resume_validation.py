@@ -33,7 +33,7 @@ def _write_checkpoint(tmp_path, cfg, *, contract=None, bond_sites=None):
         metadata=metadata,
     )
     checkpoint = save_checkpoint(tmp_path / "checkpoint.pkl", state)
-    cfg.checkpoint = CheckpointCfg(resume_from=str(checkpoint))
+    cfg.checkpoint = CheckpointCfg(path=str(checkpoint))
     output = tmp_path / "run"
     output.mkdir(exist_ok=True)
     events = output / "events.jsonl"

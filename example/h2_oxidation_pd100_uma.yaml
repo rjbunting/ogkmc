@@ -8,11 +8,10 @@ output:
   log_level: DEBUG
 
 checkpoint:
+  # Rerun this YAML to continue to the total step count in kmc.n_steps.
   enabled: true
   path: ./runs/h2_oxidation_pd100_uma/checkpoint.pkl
   every_n_steps: 10
-  # To restart a stopped run, set:
-  # resume_from: ./runs/h2_oxidation_pd100_uma/checkpoint.pkl
 
 structure:
   kind: surface

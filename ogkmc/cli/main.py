@@ -200,12 +200,17 @@ def _print_preflight(result: dict) -> None:
             f"frozen={structure['frozen_count']}, "
             f"format={format_label})"
         )
-    if checkpoint.get("resume_from"):
+    if checkpoint.get("path"):
+        print(f"  checkpoint: {checkpoint['path']}")
+    if checkpoint["mode"] == "resume":
         print(
-            f"  checkpoint: {checkpoint['resume_from']} "
-            f"(step={checkpoint.get('checkpoint_step')}, "
-            f"time={checkpoint.get('checkpoint_time_s')} s)"
+            f"  saved step: {checkpoint['checkpoint_step']} "
+            f"(time={checkpoint['checkpoint_time_s']} s)"
         )
+    print(
+        f"  target step: {checkpoint['target_step']} "
+        f"({checkpoint['remaining_steps']} steps remaining)"
+    )
     devices = calculator["gpu_devices"] or ["<unspecified>"]
     print(
         f"  calculator: {calculator['target']} "
@@ -278,6 +283,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             else Path(cfg.output.dir)
         )
         print(f"\n[ogkmc] Run complete — output: {out_dir}")
+        if "final_step" in summary:
+            print(f"  final step={summary['final_step']}  target={summary['target_step']}")
         print(
             f"  steps={summary.get('steps_executed')}  "
             f"t={summary.get('time')!s} s  "

@@ -106,13 +106,18 @@ def run_kmc_steps(
     initial_history: list | None = None,
     initial_reaction_counts: dict[str, int] | None = None,
     initial_rng_state: dict | None = None,
+    initial_time_residual_s: float = 0.0,
+    initial_reaction_site_order: tuple[str, ...] | None = None,
 ) -> dict:
     """Run up to ``n_steps`` BKL/Gillespie events in place on ``G``.
 
     The signature and returned mapping are retained for compatibility.  The
     implementation is delegated to :class:`~ogkmc.kmc.session.KMCSession`,
     whose typed inputs separate scientific settings, channels, persistence,
-    and checkpoint state.
+    and checkpoint state. When continuing a run, pass both the accumulated
+    time and its saved low part as ``initial_time_s`` and
+    ``initial_time_residual_s``. Pass the checkpoint's ``reaction_site_order``
+    as ``initial_reaction_site_order`` to preserve sampling after expansion.
     """
     diffusion_values = dict(diffusion_kwargs or {})
     bond_values = dict(bond_kwargs or {})
@@ -192,6 +197,8 @@ def run_kmc_steps(
         resume=KMCResumeState(
             step=initial_step,
             time_s=initial_time_s,
+            time_residual_s=initial_time_residual_s,
+            reaction_site_order=initial_reaction_site_order,
             history=list(initial_history or []),
             reaction_counts=dict(initial_reaction_counts or {}),
             rng_state=initial_rng_state,

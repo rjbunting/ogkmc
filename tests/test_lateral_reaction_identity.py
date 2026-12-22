@@ -293,7 +293,7 @@ def test_legacy_checkpoint_classes_without_reaction_roles_are_not_reused(
     checkpoint = save_checkpoint(tmp_path / "legacy.pkl", state)
     identity = resolve_run_identity(RunConfig(
         output=OutputCfg(dir=str(tmp_path / "resumed")),
-        checkpoint=CheckpointCfg(resume_from=str(checkpoint)),
+        checkpoint=CheckpointCfg(path=str(checkpoint)),
         free_energy=FreeEnergyCfg(enabled=False),
     ))
     restored = identity.resume_state

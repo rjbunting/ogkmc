@@ -76,8 +76,11 @@ from ogkmc.io.calculators import (
     calculator_batch_context,
 )
 from ogkmc.sites.bond import BondReactionSite, BondReactionLateral
+from ogkmc.reactions._diagnostics import note_diagnostic
+from ogkmc.reactions._lateral import classify_member
 from ogkmc.reactions.rates import EA_MIN, DEFAULT_TRANSMISSION_COEFFICIENT, _eyring_prefactor
 from ogkmc.sites.stability.bond import (
+    _stamp_gas_product_runtime_state,
     check_bond_site_lateral,
     check_bond_site_stability,
     BondNEBNotConvergedError,
@@ -173,19 +176,17 @@ def _reclassify_persisted_bond_intermediate(
     nl_mult: float,
 ) -> None:
     """Recheck a saved refinement after restart or network expansion."""
-    if (
-        not direct_event_is_admissible(lateral_class)
-        or lateral_class.stable is False
-        or bool(getattr(lateral_class, "last_failure_reason", None))
-    ):
-        return
     metadata = getattr(lateral_class, "neb_intermediate_refinement", None)
+    if not isinstance(metadata, dict):
+        return  # No saved intermediate. Rate evaluation checks validity below.
     initial = getattr(lateral_class, "atoms_neb_refinement_initial", None)
     final = getattr(lateral_class, "atoms_neb_refinement_final", None)
     if (
-        not isinstance(metadata, dict)
-        or not isinstance(initial, Atoms)
+        not isinstance(initial, Atoms)
         or not isinstance(final, Atoms)
+        or lateral_class.stable is False
+        or getattr(lateral_class, "last_failure_reason", None)
+        or not direct_event_is_admissible(lateral_class)
     ):
         return
     current_network_signature = intermediate_pruning_network_signature(
@@ -226,6 +227,7 @@ def _reclassify_persisted_bond_intermediate(
     )
     if certificate is not None:
         mark_composite_direct_event(lateral_class, certificate)
+        note_diagnostic("bond", site, lateral_class)
     lateral_class.direct_event_network_signature = current_network_signature
 
 
@@ -387,10 +389,22 @@ def _bond_energetics_cached(
         getattr(lc, name, None) is not None
         for name in ("g_ab", "g_c", "g_ts")
     )
+    if use_g:
+        e_ab = float(lc.g_ab)
+        e_c = float(lc.g_c)
+        e_ts = float(lc.g_ts)
+    else:
+        e_ab = float(lc.energy_ab)   # type: ignore[arg-type]
+        e_c  = float(lc.energy_c)    # type: ignore[arg-type]
+        e_ts = float(lc.energy_ts)   # type: ignore[arg-type]
+    # Exact inputs keep tiny positive coefficients distinct from zero.
+    # Include the selected energies so old rounded checkpoint keys cannot hit.
     key = (
-        round(float(temperature),              9),
-        round(float(transmission_coefficient), 9),
-        float(gas_pressure_bar),
+        float(temperature),
+        float(transmission_coefficient),
+        e_ab, e_c, e_ts,
+        bool(getattr(lc, "gas_product", False)),
+        gas_pressure_bar,
         str(direction),
         bool(use_g),
     )
@@ -402,14 +416,6 @@ def _bond_energetics_cached(
     if hit is not None:
         return hit
 
-    if use_g:
-        e_ab = float(lc.g_ab)
-        e_c = float(lc.g_c)
-        e_ts = float(lc.g_ts)
-    else:
-        e_ab = float(lc.energy_ab)   # type: ignore[arg-type]
-        e_c  = float(lc.energy_c)    # type: ignore[arg-type]
-        e_ts = float(lc.energy_ts)   # type: ignore[arg-type]
     if not all(np.isfinite(value) for value in (e_ab, e_c, e_ts)):
         raise ValueError(f"bond energies must be finite, got {(e_ab, e_c, e_ts)!r}")
 
@@ -432,8 +438,8 @@ def _bond_energetics_cached(
 
     out_couple = _make("couple")
     out_dissoc = _make("dissoc")
-    cache[key[:3] + ("couple", bool(use_g))] = out_couple
-    cache[key[:3] + ("dissoc", bool(use_g))] = out_dissoc
+    cache[key[:-2] + ("couple", bool(use_g))] = out_couple
+    cache[key[:-2] + ("dissoc", bool(use_g))] = out_dissoc
 
     return out_couple if direction == "couple" else out_dissoc
 
@@ -552,7 +558,7 @@ def get_applicable_bond_reaction_for_member(
     vib_cache_root: str | None = None,
     update_site_cache: bool = True,
 ) -> BondReaction | None:
-    """Scientifically reclassify and evaluate one concrete bond member."""
+    """Evaluate one concrete bond member using its current environment."""
     if not hasattr(brs, "_member_lc"):
         brs._member_lc = {}
     index = int(member_index)
@@ -616,7 +622,10 @@ def get_applicable_bond_reaction_for_member(
                     index,
                     n_shells=lateral_shells,
                 )
-            lc = check_bond_site_lateral(
+                if getattr(bare_lc, "_seed_only", False):
+                    note_diagnostic("bond", brs, bare_lc, changed=False)
+            lc = classify_member(
+                check_bond_site_lateral,
                 G,
                 brs,
                 index,
@@ -633,6 +642,9 @@ def get_applicable_bond_reaction_for_member(
                     f"lateral check skipped ({exc})"
                 )
         else:
+            if not lateral_interactions and getattr(brs, "gas_product", False):
+                # Pressure belongs to the current feed, even on a class-cache hit.
+                _stamp_gas_product_runtime_state(lc, brs)
             _reclassify_persisted_bond_intermediate(
                 G,
                 brs,
@@ -666,6 +678,7 @@ def get_applicable_bond_reaction_for_member(
                         capture_lc, "last_failure_reason", None,
                     )
                 ):
+                    note_diagnostic("bond", brs, bare_lc)
                     try:
                         check_bond_site_stability(
                             G,
@@ -754,6 +767,7 @@ def get_applicable_bond_reaction_for_member(
                 and calculator is not None
                 and not getattr(lc, "last_failure_reason", None)
             ):
+                note_diagnostic("bond", brs, lc)
                 try:
                     check_bond_site_stability(
                         G,
@@ -858,6 +872,8 @@ def get_applicable_bond_reaction_for_member(
                 )
             else:
                 brs._member_lc.pop(index, None)
+                # A formerly seed-only class may now be a live, invalid channel.
+                note_diagnostic("bond", brs, lc, changed=False)
 
     if update_site_cache:
         _replace_cached_member_bond_reaction(brs, index, reaction)

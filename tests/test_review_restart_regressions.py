@@ -31,7 +31,8 @@ def test_rejected_resume_preserves_completed_manifest(tmp_path):
     cfg.output.dir = str(tmp_path)
     cfg.bond.enabled = False
     cfg.free_energy.enabled = False
-    cfg.checkpoint.resume_from = str(tmp_path / "checkpoint.pkl")
+    cfg.checkpoint.enabled = True
+    cfg.checkpoint.path = str(tmp_path / "checkpoint.pkl")
     manifest = tmp_path / cfg.output.run_manifest_filename
     begin_run_manifest(
         manifest, run_id="original-run", config_path=None, resolved_config=asdict(cfg)
@@ -41,7 +42,7 @@ def test_rejected_resume_preserves_completed_manifest(tmp_path):
     state = make_checkpoint_state(
         step=5, time_s=2, graph=nx.Graph(), adsorbate_sites=[], metadata={"run_id": "another-run"}
     )
-    save_checkpoint(cfg.checkpoint.resume_from, state)
+    save_checkpoint(cfg.checkpoint.path, state)
     try:
         run_from_config(cfg)
     except ValueError as exc:

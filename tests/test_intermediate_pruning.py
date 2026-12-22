@@ -459,3 +459,112 @@ def test_nonmatching_refinement_is_retained_without_suppression():
     assert lateral.direct_event_status is None
     assert lateral.neb_intermediate_refinement == _metadata()
     assert lateral.neb_intermediate_refinement_history == [_metadata()]
+
+
+@pytest.mark.parametrize("kind", ["diffusion", "bond"])
+def test_expansion_removes_obsolete_direct_rate_before_next_draw(kind):
+    """Adding component hops must invalidate an already installed direct rate."""
+    from copy import deepcopy
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from ogkmc.kmc import KMCChannels, KMCRunRequest, KMCSession, KMCSettings, KMCSystem
+    from ogkmc.kmc.engine import default_kmc_functions
+    from ogkmc.kmc.network import DynamicNetworkExpander
+    from ogkmc.reactions._diagnostics import collect_diagnostics
+    from ogkmc.sites.diffusion import rebuild_diffusion_reverse_indexes
+    from ogkmc.sites.stability.bond import check_bond_site_lateral
+    from ogkmc.sites.stability.diffusion import check_diffusion_site_lateral
+
+    graph = _surface_graph(3)
+    sites = [_h_site(graph, surface_index=i, node_id=10+i, iso_class=i) for i in range(3)]
+    graph.nodes[10]["occupied"] = True
+    graph.graph["adsorbate_sites"] = {"[H]": sites}
+    template = BondReactionTemplate("[H]", "[H]", "[H][H]")
+
+    def hop(a, b, iso):
+        site = DiffusionSite("[H]", iso, members=[(sites[a], 0, sites[b], 0)],
+                             member_node_ids=[([10+a], [10+b])])
+        lc = check_diffusion_site_lateral(graph, site, 0, ignore_lateral=True)
+        lc.stable = True
+        lc.energy_a = lc.energy_b = 0.
+        lc.energy_ts = 0.7
+        return site
+
+    def pair(b, iso):
+        site = BondReactionSite(
+            template, iso, gas_product=True,
+            members=[(sites[0], 0, sites[b], 0, None, -1)],
+            member_node_ids=[([10], [10+b], [])],
+        )
+        site._member_cliques = [(sites[0]._member_cliques[0], sites[b]._member_cliques[0], ())]
+        lc = check_bond_site_lateral(graph, site, 0, ignore_lateral=True)
+        lc.stable = True
+        lc.energy_ab = lc.energy_c = 0.
+        lc.energy_ts = 0.7
+        return site
+
+    if kind == "diffusion":
+        direct = hop(0, 2, 0)
+        diffusion_sites = [direct]
+        bond_sites = []
+        added = [hop(0, 1, 1), hop(1, 2, 2)]
+        initial, final = _state(graph, 0), _state(graph, 1)
+    else:
+        graph.nodes[11]["occupied"] = True
+        direct = pair(1, 0)
+        bond_sites = [direct, pair(2, 1)]
+        diffusion_sites = []
+        added = [hop(1, 2, 1)]
+        initial, final = _state(graph, 0, 1), _state(graph, 0, 2)
+    graph.graph["diffusion_sites"] = {"[H]": list(diffusion_sites)}
+    graph.graph["bond_reaction_sites"] = bond_sites
+    rebuild_diffusion_reverse_indexes(graph)
+    lc = direct.lateral_classes[0]
+    lc.direct_event_status = "elementary"
+    lc.neb_intermediate_refinement = _metadata()
+    lc.atoms_neb_refinement_initial = initial
+    lc.atoms_neb_refinement_final = final
+
+    def expand(g, reaction, **kwargs):
+        g.graph["diffusion_sites"]["[H]"].extend(added)
+        rebuild_diffusion_reverse_indexes(g)
+        return []
+
+    def build(g, hops, pairs):
+        session = KMCSession(
+            request=KMCRunRequest(
+                system=KMCSystem(g, [], None, {}),
+                channels=KMCChannels(diffusion_sites=hops, bond_sites=pairs,
+                                     diffusion_kwargs={"nl_mult": 1.25}, bond_kwargs={"nl_mult": 1.25}),
+                settings=KMCSettings(temperature=300., n_steps=0, verbose=False,
+                                     lateral_interactions=False),
+            ),
+            functions=replace(default_kmc_functions(), expand_bond_network=expand),
+        )
+        session.run()
+        return session
+
+    session = build(graph, diffusion_sites, bond_sites)
+    index = session.runtime.reaction_index
+    assert index.sample(.25).site is direct
+    expander = DynamicNetworkExpander(
+        session.system, session.settings, session.channels, session.thermochemistry,
+        session.functions, session.runtime,
+    )
+    # Build the independent reference without sharing any mutated lateral data.
+    reference_graph, hops, pairs = deepcopy((graph, diffusion_sites + added, bond_sites))
+    reference_graph.graph["diffusion_sites"]["[H]"] = hops
+    rebuild_diffusion_reverse_indexes(reference_graph)
+    reference = build(reference_graph, hops, pairs).runtime.reaction_index
+    notifications = []
+    with collect_diagnostics(lambda *args: notifications.append(args)):
+        expander.expand(SimpleNamespace(
+            kind="bond", direction="dissoc", site=SimpleNamespace(template=template),
+        ))
+    assert lc.direct_event_status == "composite"
+    assert any(args[2] is lc for args in notifications)
+    assert direct.applicable_reactions == []
+    assert not direct._member_lc
+    assert index.reactions[index.leaf_id(direct, 0)] is None
+    assert index.total_rate() == reference.total_rate() > 0.
+    assert index.sample(.25).site is added[0]

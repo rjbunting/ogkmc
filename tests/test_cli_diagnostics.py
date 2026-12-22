@@ -319,7 +319,7 @@ def test_preflight_validates_checkpoint_contract_and_allows_resume_outputs(
         encoding="utf-8",
     )
     resume_cfg = deepcopy(source_cfg)
-    resume_cfg.checkpoint = CheckpointCfg(resume_from=str(checkpoint))
+    resume_cfg.checkpoint = CheckpointCfg(path=str(checkpoint))
 
     result = preflight_config(resume_cfg)
 
@@ -335,6 +335,56 @@ def test_preflight_validates_checkpoint_contract_and_allows_resume_outputs(
     incompatible.kmc.temperature_k += 50.0
     with pytest.raises(PreflightError, match=r"kmc\.temperature_k"):
         preflight_config(incompatible)
+
+
+def test_invalid_checkpoint_cannot_fall_back_to_fresh_run(tmp_path):
+    from ogkmc.cli.pipeline import run_from_config
+
+    output_dir = tmp_path / "run"
+    cfg = _valid_config(output_dir)
+    cfg.checkpoint = CheckpointCfg(enabled=True)
+    output_dir.mkdir()
+    checkpoint = output_dir / "checkpoint.pkl"
+    checkpoint.write_bytes(b"incomplete checkpoint")
+    events = output_dir / cfg.output.reactions_filename
+    events.write_bytes(b"preserve this log")
+    with pytest.raises(PreflightError, match="could not be loaded"):
+        preflight_config(cfg)
+    with pytest.raises(ValueError, match="could not be loaded"):
+        run_from_config(cfg)
+
+    # An explicit path is authoritative. A missing file there cannot cause
+    # an implicit switch back to the default checkpoint or erase old logs.
+    cfg.checkpoint = CheckpointCfg(path=str(tmp_path / "missing.pkl"))
+    with pytest.raises(OutputCollisionError):
+        run_from_config(cfg)
+    cfg.checkpoint = CheckpointCfg(enabled=False, path=str(checkpoint))
+    with pytest.raises(OutputCollisionError):
+        run_from_config(cfg)
+    assert events.read_bytes() == b"preserve this log"
+    assert checkpoint.read_bytes() == b"incomplete checkpoint"
+    assert not (output_dir / cfg.output.run_manifest_filename).exists()
+
+
+def test_invalid_saved_site_order_is_rejected_before_event_recovery(tmp_path):
+    from ogkmc.cli.pipeline import run_from_config
+
+    cfg = _valid_config(tmp_path)
+    cfg.checkpoint = CheckpointCfg(enabled=True)
+    state = make_checkpoint_state(
+        step=0, time_s=0.0, graph=nx.Graph(), adsorbate_sites=[],
+        reaction_site_order=("missing",),
+        committed_event_count=0, committed_event_offset=0,
+        metadata={"resume_contract": make_resume_contract(cfg)},
+    )
+    save_checkpoint(tmp_path / "checkpoint.pkl", state)
+    events = tmp_path / cfg.output.reactions_filename
+    events.write_bytes(b"uncommitted")
+    with pytest.raises(PreflightError, match="site order"):
+        preflight_config(cfg)
+    with pytest.raises(ValueError, match="site order"):
+        run_from_config(cfg)
+    assert events.read_bytes() == b"uncommitted"
 
 
 def test_configured_run_lock_detects_reentry_and_releases(tmp_path):

@@ -808,6 +808,20 @@ structure:
     assert cfg.output.run_manifest_filename == "run_manifest.json"
 
 
+def test_checkpoint_path_controls_automatic_restart(tmp_path):
+    pytest.importorskip("yaml")
+    cfg = load_config(_write(tmp_path, YAML_OK))
+    assert cfg.checkpoint.path_for(cfg.output.dir) is None
+    options = YAML_OK + "\ncheckpoint:\n  path: custom.pkl\n"
+    cfg = load_config(_write(tmp_path, options))
+    assert cfg.checkpoint.enabled is True
+    assert cfg.checkpoint.path_for(cfg.output.dir) == Path("custom.pkl")
+    disabled = load_config(_write(tmp_path, options + "  enabled: false\n"))
+    assert disabled.checkpoint.path_for(disabled.output.dir) is None
+    with pytest.raises(ConfigError, match="unknown keys.*resume_from"):
+        load_config(_write(tmp_path, options + "  resume_from: old.pkl\n"))
+
+
 def test_load_bond_matching_fields(tmp_path):
     pytest.importorskip("yaml")
     p = _write(tmp_path, """

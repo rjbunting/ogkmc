@@ -222,6 +222,132 @@ def test_run_kmc_steps_resume_matches_uninterrupted_rng_and_result(monkeypatch):
     assert split_graph.nodes[10]["occupied"] == full_graph.nodes[10]["occupied"]
 
 
+@pytest.mark.parametrize("custom_path", [False, True])
+def test_yaml_restart_runs_only_to_target(tmp_path, monkeypatch, custom_path):
+    """Interrupt after a checkpoint, restart twice and extend the same run."""
+    from ogkmc.cli import pipeline
+    from ogkmc.cli.diagnostics import preflight_config
+    from ogkmc.io.checkpoint import load_checkpoint
+    from ogkmc.io.config import load_config
+    from ogkmc.workflow.models import PreparedStructure, PreparedSystem
+
+    output = tmp_path / "run"
+    checkpoint = tmp_path / "other" / "state.pkl" if custom_path else output / "checkpoint.pkl"
+    option = f"path: {checkpoint}" if custom_path else "enabled: true"
+    config = tmp_path / "run.yaml"
+
+    def configure(target):
+        config.write_text(f"""
+output:
+  dir: {output}
+  trajectory_dump_every: 1
+  calculation_cache_enabled: false
+  log_level: WARNING
+checkpoint:
+  {option}
+  every_n_steps: 4
+kmc:
+  n_steps: {target}
+  random_seed: 2026
+  lateral_interactions: false
+reactants:
+  - smiles: '[O]'
+    add_hydrogens: false
+calculator:
+  import_path: ase.calculators.emt.EMT
+free_energy:
+  enabled: false
+""")
+        return load_config(config)
+
+    _install_deterministic_adsorption_kernel(monkeypatch)
+    full = _run_deterministic_kmc(*_single_site_system(), n_steps=11)
+    graph, site = _single_site_system()
+    graph.graph["cell"] = 10.0 * np.eye(3)
+    initial = configure(9)
+    assert preflight_config(initial)["checkpoint"]["mode"] == "fresh"
+    assert not output.exists() and not checkpoint.exists()
+
+    def prepare_graph(cfg, identity, *args, **kwargs):
+        graph.graph["run_id"] = identity.run_id
+        return PreparedSystem(graph, None, None)
+
+    record = ReactionWriter.record
+
+    def interrupt(self, **kwargs):
+        if kwargs["step"] == 6:
+            raise InterruptedError("simulated interruption")
+        return record(self, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pipeline, "prepare_structure", lambda *a, **k: PreparedStructure(None, None))
+        patch.setattr(pipeline, "prepare_material_graph", prepare_graph)
+        patch.setattr(pipeline, "prepare_reactants", lambda *a, **k: [
+            Reactant("[O]", Atoms("O"), nx.Graph(), energy=0.0),
+        ])
+        patch.setattr(pipeline, "prepare_adsorbate_sites", lambda *a, **k: [site])
+        patch.setattr(ReactionWriter, "record", interrupt)
+        with pytest.raises(InterruptedError, match="simulated interruption"):
+            run_from_config(initial)
+
+    saved = load_checkpoint(checkpoint)
+    assert saved.step == 4
+    events = output / "events.jsonl"
+    trajectory = output / "kmc.extxyz"
+    tail = events.read_bytes()
+    assert len(tail.splitlines()) == 5
+    cfg = load_config(config)
+    readiness = preflight_config(cfg)["checkpoint"]
+    assert readiness["path"] == str(checkpoint)
+    assert readiness["checkpoint_step"] == 4
+    assert readiness["remaining_steps"] == 5
+    assert events.read_bytes() == tail
+    result = run_from_config(cfg)
+    assert result["termination_status"] == "complete"
+    assert result["steps_executed"] == 5
+    assert result["initial_step"] == 4
+    assert result["final_step"] == result["target_step"] == cfg.kmc.n_steps == 9
+    assert list(result["history"]) == full["history"][:9]
+    assert load_checkpoint(checkpoint).step == 9
+    assert result["outputs"]["checkpoint"] == str(checkpoint)
+    assert [json.loads(row)["step"] for row in events.read_text().splitlines()] == list(range(1, 10))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A completed target triggered scientific work")
+
+    fixed = {p: p.read_bytes() for p in (checkpoint, events, trajectory)}
+    with monkeypatch.context() as patch:
+        patch.setattr(pipeline, "prepare_calculator", unexpected)
+        patch.setattr("ogkmc.kmc.engine.run_kmc", unexpected)
+        for target in (9, 3):
+            cfg = configure(target)
+            assert preflight_config(cfg)["checkpoint"]["remaining_steps"] == 0
+            done = run_from_config(cfg)
+            assert done["steps_executed"] == 0
+            assert done["final_step"] == done["initial_step"] == 9
+            assert done["termination_reason"] == "target_already_reached"
+            assert done["reaction_counts"] == result["reaction_counts"]
+            assert done["time"] == result["time"]
+            assert done["final_occupancy"] == result["final_occupancy"]
+            assert all(p.read_bytes() == data for p, data in fixed.items())
+
+    extended = run_from_config(configure(11))
+    assert extended["steps_executed"] == 2
+    assert extended["termination_status"] == "complete"
+    assert list(extended["history"]) == full["history"]
+    assert load_checkpoint(checkpoint).step == 11
+    manifest = json.loads((output / "run_manifest.json").read_text())
+    assert manifest["run_id"] == saved.metadata["run_id"]
+    assert manifest["result"]["final_step"] == 11
+    assert manifest["result"]["steps_executed"] == 2
+    assert manifest["result"]["status"] == "complete"
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["totals"]["fired_events"] == 11
+    assert summary["run"]["initial_step"] == 9
+    assert summary["run"]["final_step"] == summary["run"]["target_step"] == 11
+    assert summary["run"]["steps_executed"] == 2
+
+
 def test_fresh_run_from_config_orchestrates_all_nonoptional_stages(
     tmp_path,
     monkeypatch,

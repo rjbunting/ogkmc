@@ -272,12 +272,17 @@ class AdsorptionCfg:
 @dataclass
 class KMCCfg:
     temperature_k: float = 500.0
+    #: Absolute target across all invocations of this configured run.
     n_steps: int = 1000
     transmission_coefficient: float = DEFAULT_TRANSMISSION_COEFFICIENT
     log_every: int = 100
     random_seed: int = RANDOM_SEED
     #: Include neighbors within lateral_shells in electronic and free-energy calculations.
     lateral_interactions: bool = True
+
+    def remaining_steps(self, completed: int) -> int:
+        """Convert the configured target into a single KMC session's budget."""
+        return max(0, self.n_steps - completed)
 
 
 @dataclass
@@ -435,10 +440,20 @@ class FreeEnergyCfg:
 
 @dataclass
 class CheckpointCfg:
-    enabled: bool = False
+    enabled: bool | None = None
     path: str | None = None
     every_n_steps: int = 1
-    resume_from: str | None = None
+
+    def __post_init__(self) -> None:
+        # A path alone opts in. An explicit false disables loading and saving.
+        if self.enabled is None:
+            self.enabled = self.path is not None
+
+    def path_for(self, output_dir: str | Path) -> Path | None:
+        """Use one destination for discovery, recovery and future saves."""
+        if not self.enabled:
+            return None
+        return Path(self.path) if self.path else Path(output_dir) / "checkpoint.pkl"
 
 
 @dataclass

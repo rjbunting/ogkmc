@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import networkx as nx
 
-from ogkmc.core.graph_state import (
-    OCCUPIED_BY_CLIQUE,
-    get_occupied_by_clique,
-)
 from ogkmc.kmc.state import _affected_surface_cliques, _set_member_occupied
+from ogkmc.reactions.bond import _cliques_blocked
 from ogkmc.sites.bond import BondReactionSite
 from ogkmc.sites.diffusion import DiffusionSite
 
@@ -35,36 +32,17 @@ def _member_cliques(G: nx.Graph, site, member_index: int) -> tuple[frozenset, ..
     return tuple(out)
 
 
-def _member_blocked_by_other(G: nx.Graph, site, member_index: int) -> bool:
+def _member_blocked_by_other(
+    G: nx.Graph, site, member_index: int, *, vacating: tuple = (),
+) -> bool:
+    """Only the reaction's own departing atoms can free a target clique."""
     cliques = _member_cliques(G, site, member_index)
     if not cliques:
         return False
-
-    member_ids = frozenset(site.member_node_ids[member_index])
-    occupied_by_clique = (
-        get_occupied_by_clique(G)
-        if OCCUPIED_BY_CLIQUE in G.graph
-        else None
+    excluded = frozenset(site.member_node_ids[member_index]).union(
+        *(source.member_node_ids[index] for source, index in vacating)
     )
-    if occupied_by_clique is not None:
-        for clique in cliques:
-            occupied = occupied_by_clique.get(clique)
-            if occupied and not occupied.issubset(member_ids):
-                return True
-        return False
-
-    target = set(cliques)
-    for nid, data in G.nodes(data=True):
-        if nid in member_ids:
-            continue
-        if data.get("type") != "adsorbate":
-            continue
-        if not data.get("occupied", False):
-            continue
-        clique = data.get("clique")
-        if clique is not None and clique in target:
-            return True
-    return False
+    return _cliques_blocked(G, cliques, excluded)
 
 
 def _members_share_exact_clique(
@@ -98,6 +76,8 @@ def execute_reaction(G: nx.Graph, reaction) -> set:
             raise ValueError("stale diffusion reaction: source member is not occupied")
         if _member_occupied(G, tgt_site, tgt_m):
             raise ValueError("stale diffusion reaction: target member is already occupied")
+        if _member_blocked_by_other(G, tgt_site, tgt_m, vacating=((src_site, src_m),)):
+            raise ValueError("stale diffusion reaction: target member is clique-blocked")
         cliques = (
             _affected_surface_cliques(G, src_site, src_m)
             | _affected_surface_cliques(G, tgt_site, tgt_m)
@@ -130,6 +110,10 @@ def execute_reaction(G: nx.Graph, reaction) -> set:
                 raise ValueError("stale bond reaction: B member is not occupied")
             if (not gas_product) and _member_occupied(G, site_c, m_c):
                 raise ValueError("stale bond reaction: C member is already occupied")
+            if not gas_product and _member_blocked_by_other(
+                G, site_c, m_c, vacating=((site_a, m_a), (site_b, m_b)),
+            ):
+                raise ValueError("stale bond reaction: C member is clique-blocked")
             _set_member_occupied(G, site_a, m_a, False)
             _set_member_occupied(G, site_b, m_b, False)
             if not gas_product:
@@ -141,6 +125,11 @@ def execute_reaction(G: nx.Graph, reaction) -> set:
                 raise ValueError("stale bond reaction: A member is already occupied")
             if _member_occupied(G, site_b, m_b):
                 raise ValueError("stale bond reaction: B member is already occupied")
+            vacating = () if gas_product else ((site_c, m_c),)
+            if _member_blocked_by_other(G, site_a, m_a, vacating=vacating):
+                raise ValueError("stale bond reaction: A member is clique-blocked")
+            if _member_blocked_by_other(G, site_b, m_b, vacating=vacating):
+                raise ValueError("stale bond reaction: B member is clique-blocked")
             if not gas_product:
                 _set_member_occupied(G, site_c, m_c, False)
             _set_member_occupied(G, site_a, m_a, True)

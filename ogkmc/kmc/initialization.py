@@ -15,7 +15,7 @@ from ogkmc.kmc.models import (
     KMCSystem,
     KMCThermochemistry,
 )
-from ogkmc.kmc.restart import normalise_rng
+from ogkmc.kmc.restart import extend_gas_lookups, normalise_rng
 from ogkmc.reactions.adsorption import (
     _build_gas_energy_lookup,
     _build_gas_g_lookup,
@@ -147,6 +147,12 @@ def initialise_runtime(
     gas_energies = _build_gas_energy_lookup(system.reactants)
     gas_free_energies = _build_gas_g_lookup(system.reactants)
     partial_pressures = _build_partial_pressure_lookup(system.reactants)
+    if isinstance(system.reactants, dict):
+        extend_gas_lookups(
+            graph, system.adsorbate_sites,
+            gas_energies, gas_free_energies, partial_pressures,
+            feed=system.reactants,
+        )
     random_source = normalise_rng(
         rng,
         dict(resume.rng_state) if resume.rng_state is not None else None,
@@ -274,6 +280,7 @@ def initialise_runtime(
         system.adsorbate_sites,
         channels.diffusion_sites,
         channels.bond_sites,
+        initial_order=resume.reaction_site_order,
     )
     initial_sites = (
         *system.adsorbate_sites,
@@ -345,6 +352,7 @@ def initialise_runtime(
         history=runtime_history,
         reaction_counts=reaction_counts,
         current_time_s=float(resume.time_s or 0.0),
+        time_residual_s=float(resume.time_residual_s),
         start_step=int(resume.step or 0),
     )
 

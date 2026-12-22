@@ -20,6 +20,8 @@ from ogkmc.kmc.models import (
 from ogkmc.kmc.network import DynamicNetworkExpander
 from ogkmc.kmc.outputs import KMCOutputManager, persist_bare_neb_calculations
 from ogkmc.kmc.restart import final_occupancy_by_species
+from ogkmc.reactions._diagnostics import collect_diagnostics
+from ogkmc.reactions._lateral import bare_class_cache
 from ogkmc.utils.telemetry import (
     RuntimeTelemetry,
     increment,
@@ -58,7 +60,8 @@ class KMCSession:
     def run(self) -> KMCRunResult:
         """Initialise channels, execute events, and return a typed result."""
         started = perf_counter()
-        with telemetry_context(self.telemetry):
+        bare_graph = None if self.settings.lateral_interactions else self.system.graph
+        with telemetry_context(self.telemetry), bare_class_cache(bare_graph):
             increment("kmc.session.runs")
             with timed("kmc.session.seconds"):
                 result = self._run_session()
@@ -111,19 +114,20 @@ class KMCSession:
             else "requested_steps_completed"
         )
         stop_step = runtime.start_step + int(self.settings.n_steps)
-        for step in range(runtime.start_step + 1, stop_step + 1):
-            try:
-                stopped_reason = self._run_step(step, outputs, expander)
-            except Exception as exc:
-                self._persist_partial_outputs(
-                    step=step,
-                    primary_error=exc,
-                )
-                raise
-            if stopped_reason is not None:
-                termination_status = "stopped"
-                termination_reason = stopped_reason
-                break
+        with collect_diagnostics(outputs.diagnostic_sink):
+            for step in range(runtime.start_step + 1, stop_step + 1):
+                try:
+                    stopped_reason = self._run_step(step, outputs, expander)
+                except Exception as exc:
+                    self._persist_partial_outputs(
+                        step=step,
+                        primary_error=exc,
+                    )
+                    raise
+                if stopped_reason is not None:
+                    termination_status = "stopped"
+                    termination_reason = stopped_reason
+                    break
 
         outputs.close()
         return self._summary(
@@ -272,7 +276,7 @@ class KMCSession:
             return "sampler_returned_none"
 
         tau_s = float(-np.log(time_draw) / total_rate)
-        runtime.current_time_s += tau_s
+        runtime.advance_time(tau_s)
         transition = outputs.capture_transition(reaction)
         affected_cliques = execute_reaction(self.system.graph, reaction)
         runtime.steps_executed += 1
@@ -320,7 +324,11 @@ class KMCSession:
         if reaction.kind == "bond":
             changes = expander.expand(reaction)
             reactions.extend(changes.reactions)
-            invalid_diffusion_sites.extend(changes.invalid_diffusion_sites)
+            if changes.suppressed_classes:
+                reactions = [
+                    item for item in reactions
+                    if id(item.lateral_class) not in changes.suppressed_classes
+                ]
 
         # The event becomes externally visible only after every scientific
         # update needed for the next state has succeeded.  This prevents the
@@ -405,6 +413,7 @@ class KMCSession:
         final_occupancy = final_occupancy_by_species(self.system.adsorbate_sites)
         summary = KMCRunResult(
             time_s=runtime.current_time_s,
+            time_residual_s=runtime.time_residual_s,
             steps_executed=runtime.steps_executed,
             history=runtime.history,
             reaction_counts=runtime.reaction_counts,

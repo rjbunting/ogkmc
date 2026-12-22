@@ -830,7 +830,7 @@ when changing a finite cap to `null` (`None` in Python) for uncapped enumeration
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `temperature_k` | `500.0` K | KMC temperature; must be positive. |
-| `n_steps` | `1000` | Steps to execute in this invocation; may be zero. |
+| `n_steps` | `1000` | Total target step across all restarts. Zero is allowed. |
 | `transmission_coefficient` | `1.0` | Non-negative Eyring coefficient. |
 | `log_every` | `100` | Concise KMC progress cadence; `0` disables step messages. |
 | `random_seed` | `69` | Initial random seed. Checkpoint resume restores RNG state. |
@@ -1036,17 +1036,25 @@ free-energy corrections.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `false` | Write periodic checkpoints. |
-| `path` | `null` | Checkpoint path; defaults to `OUTPUT_DIR/checkpoint.pkl`. |
+| `enabled` | `true` with a path, otherwise `false` | Enable automatic loading and saving. Explicit `false` disables both. |
+| `path` | `null` | File to load and update. With checkpointing enabled, the default is `OUTPUT_DIR/checkpoint.pkl`. |
 | `every_n_steps` | `1` | Checkpoint cadence. |
-| `resume_from` | `null` | Checkpoint to continue. |
 
-Before resume, OGKMC verifies the checkpoint's scientific configuration and
-source fingerprint. A legacy checkpoint without that fingerprint cannot resume
-with free energies or a bond network: its vibrational acceptance and existing
-template atom inventories cannot be verified. Such runs require a fresh output
-directory with `checkpoint.resume_from` unset. This does not repair old results
-or templates in place.
+Rerun the same configuration to continue automatically. Keep `output.dir`
+and the checkpoint path together with the original output files. An explicit
+relative checkpoint path is resolved from the working directory. If the
+file is absent, a fresh run requires a clear output location. An unreadable
+or incompatible checkpoint stops the run. Use only trusted pickle files.
+
+The remaining event budget is `max(0, kmc.n_steps - checkpoint_step)`.
+Increasing the target extends a run. Lowering it below the saved step keeps
+all committed events. After reaching the target, reruns reconcile outputs
+without loading the calculator or running KMC.
+
+Before resume, OGKMC verifies the checkpoint's scientific configuration.
+Legacy checkpoints without a scientific fingerprint cannot resume a bond
+network because the saved atom inventories cannot be verified. Such runs
+require a fresh output directory and an unused checkpoint path.
 
 For a compatible resume, OGKMC reconciles the event and trajectory files to the
 checkpoint. It atomically removes uncommitted trajectory bytes, including an

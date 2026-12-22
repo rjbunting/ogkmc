@@ -29,7 +29,6 @@ from ogkmc.workflow.runtime import (
     configured_run_lock,
     ensure_run_output_available,
     resolve_channel_runtime,
-    resolve_kmc_resume,
     resolve_run_identity,
     resolve_thermo_runtime,
 )
@@ -167,6 +166,13 @@ def _run_from_config(
     started_at = datetime.now(timezone.utc)
     initial_step = 0 if resume_state is None else int(resume_state.step)
     initial_time_s = 0.0 if resume_state is None else float(resume_state.time_s)
+    remaining = cfg.kmc.remaining_steps(initial_step)
+    if identity.is_resume and progress_run:
+        print(
+            f"[ogkmc] Resuming from checkpoint {cfg.checkpoint.path_for(identity.output_dir)} "
+            f"at step {initial_step}, t={initial_time_s:.4e} s. "
+            f"Target {cfg.kmc.n_steps}, {remaining} steps remaining."
+        )
     begin_run_manifest(
         identity.manifest_path,
         run_id=identity.run_id,
@@ -179,14 +185,17 @@ def _run_from_config(
     )
 
     with _record_started_run_failure(cfg, telemetry):
-        # First, prepare the calculator used by every later stage.
-        update_run_manifest(
-            identity.manifest_path,
-            status="preparing",
-            current_stage="stage_1_calculator",
-        )
-        _stage("Stage 1/7: preparing calculator", verbose=progress_run)
-        calculators = prepare_calculator(cfg, verbose=verbose_run)
+        if identity.is_resume and remaining == 0:
+            # Restore the saved outputs without loading a model or using a GPU.
+            calculators = PreparedCalculator(resource=None, primary=None)
+        else:
+            update_run_manifest(
+                identity.manifest_path,
+                status="preparing",
+                current_stage="stage_1_calculator",
+            )
+            _stage("Stage 1/7: preparing calculator", verbose=progress_run)
+            calculators = prepare_calculator(cfg, verbose=verbose_run)
         calc_resource = calculators.resource
 
         try:
@@ -331,24 +340,16 @@ def _run_after_calculator_preparation(
         verbose=verbose_run,
     ).prepare(reactants_built, all_sites)
 
-    resume = resolve_kmc_resume(identity)
-    if cfg.checkpoint.resume_from:
-        if resume_state is None:  # defensive; resume_from guarantees this above
-            raise RuntimeError("checkpoint resume state was not loaded")
-        if progress_run:
-            print(
-                f"[ogkmc] Resuming from checkpoint "
-                f"{cfg.checkpoint.resume_from}: step={resume.step}, "
-                f"t={resume.time_s:.4e} s"
-            )
-
     # Finally, run KMC and finalize the managed outputs.
     update_run_manifest(
         identity.manifest_path,
         status="running",
         current_stage="stage_7_kmc",
     )
-    _stage("Stage 7/7: starting KMC simulation", verbose=progress_run)
+    if resume_state is not None and resume_state.step >= cfg.kmc.n_steps:
+        _stage("Stage 7/7: target already reached, reconciling outputs", verbose=progress_run)
+    else:
+        _stage("Stage 7/7: starting KMC simulation", verbose=progress_run)
     context = SimulationContext(
         graph=G,
         network=network,

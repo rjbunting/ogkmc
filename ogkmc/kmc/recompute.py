@@ -5,19 +5,20 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextvars import copy_context
 from functools import partial
-from typing import Any, TypeAlias
+from typing import Any
 
 import networkx as nx
 
 from ogkmc.io.calculators import CalculatorPool
 from ogkmc.core.constants import LATERAL_SHELLS_DEFAULT
-from ogkmc.kmc.index import _ReactionIndex
+from ogkmc.kmc.index import IndexedReaction, MemberResult, _ReactionIndex
 from ogkmc.kmc.state import (
     _affected_surface_cliques,
     _bond_lateral_shell_members,
     _diffusion_lateral_shell_members,
     _lateral_shell_members,
 )
+from ogkmc.reactions._diagnostics import diagnostic_sink
 from ogkmc.reactions.adsorption import (
     AdsorptionReaction,
     get_applicable_reaction_for_member,
@@ -43,7 +44,6 @@ from ogkmc.sites.stability.adsorption import _surface_bfs_shells
 from ogkmc.utils.telemetry import increment, instrument, set_gauge
 from ogkmc.utils.optimizers import DEFAULT_OPTIMIZER
 
-IndexedReaction: TypeAlias = AdsorptionReaction | DiffusionReaction | BondReaction
 _RESERVED_CHANNEL_KWARGS = (
     "calculation_cache_root",
     "calculation_cache_lookup_enabled",
@@ -189,7 +189,6 @@ def _members_by_site(
 
 
 MemberEvaluator = Callable[[Any, int], IndexedReaction | None]
-MemberResult: TypeAlias = tuple[Any, int, IndexedReaction | None]
 
 
 def _evaluate_member_batch(
@@ -199,11 +198,16 @@ def _evaluate_member_batch(
     evaluator: MemberEvaluator,
 ) -> tuple[str, list[MemberResult], int]:
     results: list[MemberResult] = []
+    sink = diagnostic_sink()
     new_states = 0
     for member_index in member_indices:
         before = len(site.lateral_classes)
         reaction = evaluator(site, member_index)
-        new_states += max(0, len(site.lateral_classes) - before)
+        added = len(site.lateral_classes) - before
+        new_states += max(0, added)
+        if sink is not None and added > 0:
+            for lc in site.lateral_classes[before:]:
+                sink(channel, site, lc, True)
         results.append((site, member_index, reaction))
 
     refreshed = set(member_indices)
@@ -288,6 +292,7 @@ def recompute_affected_sites(
         affected_cliques,
         adsorption_ids,
         max_n_shells,
+        lateral_interactions,
     )
     if adsorption_members is None:
         adsorption_members = _fallback_adsorption_members(
@@ -297,7 +302,7 @@ def recompute_affected_sites(
             max_n_shells,
             adsorption_ids,
         )
-    adsorption_members = _unique_members(adsorption_members)
+        adsorption_members = _unique_members(adsorption_members)
 
     diffusion_ids = (
         rxn_index._diffusion_ids if rxn_index is not None else None
@@ -308,6 +313,7 @@ def recompute_affected_sites(
         affected_cliques,
         diffusion_ids,
         max_n_shells,
+        lateral_interactions,
     )
     if diffusion_members is None:
         diffusion_members = _fallback_diffusion_members(
@@ -317,7 +323,7 @@ def recompute_affected_sites(
             max_n_shells,
             diffusion_ids,
         )
-    diffusion_members = _unique_members(diffusion_members)
+        diffusion_members = _unique_members(diffusion_members)
 
     bond_ids = rxn_index._bond_ids if rxn_index is not None else None
     bond_members: list[tuple[BondReactionSite, int]] | None
@@ -326,6 +332,7 @@ def recompute_affected_sites(
         affected_cliques,
         bond_ids,
         max_n_shells,
+        lateral_interactions,
     )
     if bond_members is None:
         bond_members = _fallback_bond_members(
@@ -335,7 +342,7 @@ def recompute_affected_sites(
             max_n_shells,
             bond_ids,
         )
-    bond_members = _unique_members(bond_members)
+        bond_members = _unique_members(bond_members)
 
     n_affected_members = (
         len(adsorption_members)
@@ -465,9 +472,8 @@ def recompute_affected_sites(
         for site, member_indices in _members_by_site(bond_members)
     )
 
-    updated: list[IndexedReaction] = []
     new_states = {"adsorption": 0, "diffusion": 0, "bond": 0}
-    affected_diffusion_sites: dict[SiteId, DiffusionSite] = {}
+    affected_diffusion_sites: list[DiffusionSite] = []
     # Independent adsorption batches use the calculator pool unless a new
     # state can launch internally-parallel vibrations.  Diffusion and bond
     # batches remain outer-serial because their NEB/vibration kernels schedule
@@ -487,15 +493,22 @@ def recompute_affected_sites(
             allow_parallel=False,
         )
     )
+    results: list[MemberResult] = []
     for channel, member_results, discovered in job_results:
         new_states[channel] += discovered
-        for site, member_index, reaction in member_results:
-            if channel == "diffusion":
-                affected_diffusion_sites[site_identifier(site)] = site
-            if rxn_index is not None:
+        results.extend(member_results)
+        if channel == "diffusion" and member_results and diagnostic_sink() is None:
+            # Each job owns one distinct site.
+            affected_diffusion_sites.append(member_results[0][0])
+
+    if isinstance(rxn_index, _ReactionIndex):
+        updated = rxn_index.install_many(results)
+    else:
+        # Preserve the single-leaf interface of downstream index adapters.
+        if rxn_index is not None:
+            for site, member_index, reaction in results:
                 rxn_index.install(reaction, site, member_index)
-            if reaction is not None:
-                updated.append(reaction)
+        updated = [reaction for _, _, reaction in results if reaction is not None]
 
     _print_new_state_batch(
         adsorption=new_states["adsorption"],
@@ -503,7 +516,7 @@ def recompute_affected_sites(
         bond=new_states["bond"],
         verbose=verbose,
     )
-    return updated, list(affected_diffusion_sites.values())
+    return updated, affected_diffusion_sites
 
 
 __all__ = ["recompute_affected_sites"]

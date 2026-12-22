@@ -811,10 +811,8 @@ class _Validator:
             "checkpoint.every_n_steps",
             minimum=1,
         )
-        for name in ("path", "resume_from"):
-            value = getattr(cfg, name)
-            if value is not None:
-                self.path_string(value, f"checkpoint.{name}")
+        if cfg.path is not None:
+            self.path_string(cfg.path, "checkpoint.path")
 
     def calculator(self, cfg: Any) -> None:
         self.integer(cfg.copies, "calculator.copies", minimum=1)

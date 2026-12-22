@@ -578,7 +578,7 @@ def test_saved_compact_checkpoint_resumes_history_from_committed_events(
     checkpoint_path = save_checkpoint(tmp_path / "compact.pkl", state)
     cfg = RunConfig(
         output=OutputCfg(dir=str(output_dir)),
-        checkpoint=CheckpointCfg(resume_from=str(checkpoint_path)),
+        checkpoint=CheckpointCfg(path=str(checkpoint_path)),
         free_energy=FreeEnergyCfg(enabled=False),
     )
 
@@ -612,7 +612,7 @@ def test_missing_legacy_log_is_seeded_for_two_hop_compact_resume(tmp_path):
     legacy_checkpoint = save_checkpoint(tmp_path / "legacy.pkl", legacy_state)
     first_cfg = RunConfig(
         output=OutputCfg(dir=str(output_dir)),
-        checkpoint=CheckpointCfg(resume_from=str(legacy_checkpoint)),
+        checkpoint=CheckpointCfg(path=str(legacy_checkpoint)),
         free_energy=FreeEnergyCfg(enabled=False),
     )
 
@@ -658,7 +658,7 @@ def test_missing_legacy_log_is_seeded_for_two_hop_compact_resume(tmp_path):
     compact_checkpoint = save_checkpoint(tmp_path / "compact-v4.pkl", compact_state)
     second_cfg = RunConfig(
         output=OutputCfg(dir=str(output_dir)),
-        checkpoint=CheckpointCfg(resume_from=str(compact_checkpoint)),
+        checkpoint=CheckpointCfg(path=str(compact_checkpoint)),
         free_energy=FreeEnergyCfg(enabled=False),
     )
 
@@ -704,10 +704,9 @@ def test_resume_contract_allows_only_documented_operational_changes(tmp_path):
         output=OutputCfg(dir=str(output_dir), log_level="DEBUG"),
         kmc=KMCCfg(n_steps=500, log_every=25),
         checkpoint=CheckpointCfg(
-            enabled=False,
-            path=str(output_dir / "new.pkl"),
+            enabled=True,
+            path=str(checkpoint),
             every_n_steps=100,
-            resume_from=str(checkpoint),
         ),
     )
 
@@ -730,7 +729,7 @@ def test_resume_contract_rejects_temperature_or_pressure_changes(tmp_path):
         output=OutputCfg(dir=str(output_dir)),
         kmc=KMCCfg(temperature_k=550.0),
         free_energy=FreeEnergyCfg(pressure_bar=0.5),
-        checkpoint=CheckpointCfg(enabled=True, resume_from=str(checkpoint)),
+        checkpoint=CheckpointCfg(enabled=True, path=str(checkpoint)),
     )
     events_path = output_dir / "events.jsonl"
     events_path.parent.mkdir(parents=True, exist_ok=True)
@@ -922,7 +921,7 @@ def test_resolve_run_identity_removes_events_after_checkpoint_commit(tmp_path):
     checkpoint = save_checkpoint(tmp_path / "checkpoint.pkl", state)
     resumed = RunConfig(
         output=OutputCfg(dir=str(output_dir)),
-        checkpoint=CheckpointCfg(enabled=True, resume_from=str(checkpoint)),
+        checkpoint=CheckpointCfg(enabled=True, path=str(checkpoint)),
     )
 
     resolve_run_identity(resumed)

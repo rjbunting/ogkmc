@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-import numpy as np
-
 from ogkmc.core.graph_state import get_bond_registry, get_diffusion_sites
 from ogkmc.kmc.expansion import _pending_diffusion_sites
 from ogkmc.kmc.models import (
@@ -16,8 +14,15 @@ from ogkmc.kmc.models import (
     KMCSystem,
     KMCThermochemistry,
 )
-from ogkmc.reactions.bond import compute_all_bond_reactions
-from ogkmc.reactions.diffusion import compute_all_diffusions
+from ogkmc.kmc.restart import extend_gas_lookups
+from ogkmc.reactions.bond import (
+    _reclassify_persisted_bond_intermediate,
+    compute_all_bond_reactions,
+)
+from ogkmc.reactions.diffusion import (
+    _reclassify_persisted_diffusion_intermediate,
+    compute_all_diffusions,
+)
 from ogkmc.sites.adsorbate import AdsorbateSite
 from ogkmc.sites.diffusion import DiffusionSite
 from ogkmc.sites.identity import SiteId, site_identifier
@@ -30,6 +35,7 @@ class ExpansionChanges:
 
     reactions: list = field(default_factory=list)
     invalid_diffusion_sites: list[DiffusionSite] = field(default_factory=list)
+    suppressed_classes: set[int] = field(default_factory=set)
 
 
 class DynamicNetworkExpander:
@@ -148,7 +154,36 @@ class DynamicNetworkExpander:
                 new_bond_sites,
                 changes,
             )
+        # A registry update can expose a component even if all returned
+        # sites already have active leaves.
+        self._recheck_direct_events(changes)
         return changes
+
+    def _recheck_direct_events(self, changes: ExpansionChanges) -> None:
+        """New placements or channels can complete a previously unknown path."""
+        index = self.runtime.reaction_index
+        suppressed = []
+        for candidate in index.active_refinements():
+            site, member, lc = candidate.site, candidate.member_index, candidate.lateral_class
+            # The helpers check the relevant network signature before
+            # reclassifying the stored geometry. No energy calculation runs.
+            if candidate.kind == "diffusion":
+                _reclassify_persisted_diffusion_intermediate(
+                    self.system.graph, site, member, lc,
+                    nl_mult=self.channels.diffusion_options.nl_mult,
+                )
+            elif candidate.kind == "bond":
+                _reclassify_persisted_bond_intermediate(
+                    self.system.graph, site, member, lc,
+                    nl_mult=self.channels.bond_options.nl_mult,
+                )
+            if getattr(lc, "direct_event_status", None) == "composite":
+                changes.suppressed_classes.add(id(lc))
+                suppressed.append((site, member, candidate))
+        if suppressed:
+            # Revalidate the representatives together so all active siblings
+            # disappear in the same tree reduction, including remote ones.
+            index.install_many(suppressed)
 
     def _needs_diffusion(self, species: set[str], registry: dict) -> bool:
         """Bond expansion alone does not prove that hops are discovered/active."""
@@ -250,31 +285,13 @@ class DynamicNetworkExpander:
                 )
         return new_sites
 
-    def _extend_gas_lookups(self, sites: list[AdsorbateSite]) -> None:
-        registry_species = get_bond_registry(self.system.graph).get(
-            "species",
-            {},
-        )
-        for site in sites:
-            reactant = registry_species.get(site.reactant) if site.reactant else None
-            if reactant is None:
-                continue
-            smiles = getattr(reactant, "smiles", site.reactant)
-            if smiles not in self.runtime.gas_energies:
-                energy = getattr(reactant, "energy", float("nan"))
-                if not np.isnan(energy):
-                    self.runtime.gas_energies[smiles] = float(energy)
-            if smiles not in self.runtime.partial_pressures:
-                self.runtime.partial_pressures[smiles] = float(
-                    getattr(reactant, "partial_pressure_bar", 0.0)
-                )
-            if smiles not in self.runtime.gas_free_energies:
-                free_energy = getattr(reactant, "gibbs_energy", float("nan"))
-                if not np.isnan(free_energy):
-                    self.runtime.gas_free_energies[smiles] = float(free_energy)
-
     def _compute_new_adsorption(self, sites: list[AdsorbateSite]) -> None:
-        self._extend_gas_lookups(sites)
+        feed = self.system.reactants
+        extend_gas_lookups(
+            self.system.graph, sites, self.runtime.gas_energies,
+            self.runtime.gas_free_energies, self.runtime.partial_pressures,
+            feed=feed if isinstance(feed, dict) else None,
+        )
         if self.settings.verbose:
             members = sum(len(site.member_node_ids) for site in sites)
             print(

@@ -61,10 +61,49 @@ def normalise_rng(rng, rng_state: dict | None = None):
     return restore_rng_state(rng, rng_state)
 
 
-def reactants_for_checkpoint(reactants, graph: nx.Graph) -> list:
+def extend_gas_lookups(
+    graph: nx.Graph,
+    sites: Iterable[AdsorbateSite],
+    gas_energies: dict[str, float],
+    gas_free_energies: dict[str, float],
+    partial_pressures: dict[str, float],
+    *,
+    feed: dict[str, float] | None = None,
+) -> None:
+    """Include the gas data for activated species in the graph registry."""
+    registry_species = get_bond_registry(graph).get("species", {})
+    if not registry_species:
+        return
+    for site in sites:
+        label = getattr(site, "reactant", None)
+        # An explicit energy-only feed retains its default pressure and
+        # electronic reference even if more sites appear for that species.
+        if not label or (feed is not None and label in feed):
+            continue
+        reactant = registry_species.get(label)
+        if reactant is None:
+            continue
+        smiles = getattr(reactant, "smiles", label)
+        if smiles not in gas_energies:
+            energy = getattr(reactant, "energy", float("nan"))
+            if not np.isnan(energy):
+                gas_energies[smiles] = float(energy)
+        if smiles not in partial_pressures:
+            partial_pressures[smiles] = float(
+                getattr(reactant, "partial_pressure_bar", 0.0)
+            )
+        if smiles not in gas_free_energies:
+            free_energy = getattr(reactant, "gibbs_energy", float("nan"))
+            if not np.isnan(free_energy):
+                gas_free_energies[smiles] = float(free_energy)
+
+
+def reactants_for_checkpoint(reactants, graph: nx.Graph) -> list | dict[str, float]:
     """Return initial and dynamically discovered species for restart."""
     if isinstance(reactants, dict):
-        initial = list(reactants.values())
+        # The input is a SMILES-to-energy map. Dynamic Reactant objects
+        # stay in the checkpointed graph registry, including gas properties.
+        return dict(reactants)
     elif isinstance(reactants, Iterable) and not isinstance(reactants, Reactant):
         initial = list(reactants)
     else:

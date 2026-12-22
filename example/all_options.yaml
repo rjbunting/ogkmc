@@ -195,21 +195,17 @@ output:
 # Checkpointing and restart
 # ---------------------------------------------------------------------------
 checkpoint:
-  # Write checkpoints while the KMC calculation is running.
+  # Enable automatic checkpoint loading and periodic saves.
   enabled: true
 
-  # null writes OUTPUT_DIR/checkpoint.pkl. An explicit path may also be used.
+  # null uses OUTPUT_DIR/checkpoint.pkl for both loading and saving.
   path: null
 
   # Save a checkpoint every N KMC steps.
   every_n_steps: 10
 
-  # FRESH RUN: leave this commented.
-  # RESUME: use the same output.dir and uncomment the checkpoint to load.
-  # kmc.n_steps then means additional steps for this invocation, not a final
-  # cumulative target. Resume restores the RNG state and reconciles the event
-  # log and trajectory with the checkpoint.
-  # resume_from: ./runs/all_options/checkpoint.pkl
+  # Rerun the same YAML to resume automatically from this checkpoint.
+  # At step 60 with kmc.n_steps set to 100, the run has 40 steps left.
 
 
 # ---------------------------------------------------------------------------
@@ -488,7 +484,7 @@ kmc:
   # Simulation temperature in kelvin.
   temperature_k: 500.0
 
-  # Number of KMC events to execute in this invocation; zero is allowed.
+  # Total KMC step target across all restarts. Increase it to extend a run.
   n_steps: 100
 
   # Non-negative transmission coefficient in the Eyring rate expression.

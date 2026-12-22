@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from importlib import metadata as importlib_metadata
-import json
 import os
 from pathlib import Path
 import platform
@@ -91,91 +90,28 @@ def _resolve_calculator_target(cfg: CalculatorCfg) -> tuple[str, str]:
 
 
 def _checkpoint_readiness(cfg: RunConfig) -> tuple[dict[str, Any], list[str]]:
-    from ogkmc.io.checkpoint import load_checkpoint
-    from ogkmc.io.resume_contract import verify_resume_contract
+    from ogkmc.workflow.runtime import read_run_checkpoint
 
-    resume_from = cfg.checkpoint.resume_from
-    if not resume_from:
-        return {"mode": "fresh", "resume_from": None}, []
-
-    checkpoint_path = Path(resume_from)
-    if not checkpoint_path.is_file():
-        raise PreflightError(
-            f"checkpoint.resume_from is not a readable file: {checkpoint_path}"
-        )
+    path = cfg.checkpoint.path_for(cfg.output.dir)
     try:
-        checkpoint = load_checkpoint(checkpoint_path)
-    except Exception as exc:
-        raise PreflightError(
-            f"checkpoint.resume_from could not be loaded: {checkpoint_path}: {exc}"
-        ) from exc
+        checkpoint, run_id, warnings = read_run_checkpoint(cfg)
+    except (OSError, ValueError) as exc:
+        raise PreflightError(str(exc)) from exc
 
-    warnings: list[str] = []
-    metadata = checkpoint.metadata
-    if not isinstance(metadata, dict):
-        raise PreflightError("checkpoint metadata is malformed")
-    contract = metadata.get("resume_contract")
-    if contract is None:
-        warnings.append(
-            "checkpoint has no scientific resume contract; compatibility "
-            "cannot be fully verified"
+    step = 0 if checkpoint is None else checkpoint.step
+    result = {
+        "mode": "fresh" if checkpoint is None else "resume",
+        "path": None if path is None else str(path),
+        "target_step": cfg.kmc.n_steps,
+        "remaining_steps": cfg.kmc.remaining_steps(step),
+    }
+    if checkpoint is not None:
+        result.update(
+            checkpoint_step=step,
+            checkpoint_time_s=float(checkpoint.time_s),
+            run_id=run_id,
         )
-    elif not isinstance(contract, Mapping):
-        raise PreflightError("checkpoint resume_contract metadata is malformed")
-    else:
-        try:
-            build_change = verify_resume_contract(cfg, contract)
-        except Exception as exc:
-            raise PreflightError(str(exc)) from exc
-        if build_change:
-            warnings.append(build_change)
-
-    output_dir = Path(cfg.output.dir)
-    manifest_path = output_dir / cfg.output.run_manifest_filename
-    manifest_run_id: str | None = None
-    if manifest_path.exists():
-        if not manifest_path.is_file():
-            raise PreflightError(
-                f"configured run manifest is not a file: {manifest_path}"
-            )
-        try:
-            manifest_payload = json.loads(
-                manifest_path.read_text(encoding="utf-8")
-            )
-        except (OSError, json.JSONDecodeError) as exc:
-            raise PreflightError(
-                f"configured run manifest is unreadable: {manifest_path}: {exc}"
-            ) from exc
-        if not isinstance(manifest_payload, dict):
-            raise PreflightError(
-                f"configured run manifest must contain a JSON object: "
-                f"{manifest_path}"
-            )
-        raw_manifest_run_id = manifest_payload.get("run_id")
-        if raw_manifest_run_id is not None:
-            manifest_run_id = str(raw_manifest_run_id)
-
-    raw_checkpoint_run_id = metadata.get("run_id")
-    checkpoint_run_id = (
-        None if raw_checkpoint_run_id is None else str(raw_checkpoint_run_id)
-    )
-    if (
-        checkpoint_run_id
-        and manifest_run_id
-        and checkpoint_run_id != manifest_run_id
-    ):
-        raise PreflightError(
-            "checkpoint run_id does not match the configured output manifest: "
-            f"{checkpoint_run_id!r} != {manifest_run_id!r}"
-        )
-
-    return {
-        "mode": "resume",
-        "resume_from": str(checkpoint_path),
-        "checkpoint_step": int(checkpoint.step),
-        "checkpoint_time_s": float(checkpoint.time_s),
-        "run_id": checkpoint_run_id or manifest_run_id,
-    }, warnings
+    return result, warnings
 
 
 def _structure_readiness(
@@ -354,9 +290,10 @@ def preflight_config(
     if writable_error:
         errors.append(writable_error)
 
-    if cfg.checkpoint.enabled and cfg.checkpoint.path:
+    checkpoint_path = cfg.checkpoint.path_for(output_dir)
+    if checkpoint_path is not None:
         checkpoint_error = _check_file_destination_writable(
-            Path(cfg.checkpoint.path),
+            checkpoint_path,
             label="checkpoint.path",
         )
         if checkpoint_error:
@@ -368,17 +305,14 @@ def preflight_config(
         errors.append(
             "fresh-run output artifacts already exist: "
             f"{rendered}; choose a new output.dir or configure "
-            "checkpoint.resume_from"
+            "checkpoint.path to point to the existing checkpoint"
         )
 
     try:
         checkpoint, warnings = _checkpoint_readiness(cfg)
     except PreflightError as exc:
         errors.append(str(exc))
-        checkpoint = {
-            "mode": "resume" if cfg.checkpoint.resume_from else "fresh",
-            "resume_from": cfg.checkpoint.resume_from,
-        }
+        checkpoint = {}
         warnings = []
 
     # A bad catalyst source is actionable without importing or probing a

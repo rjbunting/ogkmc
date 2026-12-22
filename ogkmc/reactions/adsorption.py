@@ -69,6 +69,8 @@ from ogkmc.sites.stability.adsorption import (
     SiteStabilityError,
 )
 from ogkmc.species.reactant import Reactant
+from ogkmc.reactions._diagnostics import note_diagnostic
+from ogkmc.reactions._lateral import classify_member
 from ogkmc.reactions.rates import (
     DEFAULT_TRANSMISSION_COEFFICIENT,
     EA_MIN,
@@ -293,11 +295,20 @@ def _energetics_cached(
         and getattr(lc, "g_occupied",   None) is not None
         and getattr(lc, "g_unoccupied", None) is not None
     )
+    if use_g:
+        e_occ_used   = float(lc.g_occupied)    # type: ignore[arg-type]
+        e_unocc_used = float(lc.g_unoccupied)  # type: ignore[arg-type]
+        e_gas_used   = float(g_gas)            # type: ignore[arg-type]
+    else:
+        e_occ_used   = float(lc.energy_occupied)    # type: ignore[arg-type]
+        e_unocc_used = float(lc.energy_unoccupied)  # type: ignore[arg-type]
+        e_gas_used   = float(e_gas)
+    # Exact inputs keep tiny positive coefficients distinct from zero.
+    # Include the selected energies so old rounded checkpoint keys cannot hit.
     key = (
-        round(float(temperature),                9),
-        round(float(transmission_coefficient),   9),
-        round(float(e_gas),                      9),
-        round(float(g_gas) if use_g else 0.0,    9),
+        float(temperature),
+        float(transmission_coefficient),
+        e_occ_used, e_unocc_used, e_gas_used,
         float(pressure_bar),
         bool(occupied),
         bool(use_g),
@@ -309,15 +320,6 @@ def _energetics_cached(
     hit = cache.get(key)
     if hit is not None:
         return hit
-
-    if use_g:
-        e_occ_used   = float(lc.g_occupied)    # type: ignore[arg-type]
-        e_unocc_used = float(lc.g_unoccupied)  # type: ignore[arg-type]
-        e_gas_used   = float(g_gas)            # type: ignore[arg-type]
-    else:
-        e_occ_used   = float(lc.energy_occupied)    # type: ignore[arg-type]
-        e_unocc_used = float(lc.energy_unoccupied)  # type: ignore[arg-type]
-        e_gas_used   = float(e_gas)
 
     state_values = (e_occ_used, e_unocc_used, e_gas_used)
     if not all(np.isfinite(value) for value in state_values):
@@ -428,7 +430,7 @@ def get_applicable_reaction_for_member(
     calculation_cache_lookup_enabled: bool = False,
     update_site_cache: bool = True,
 ) -> AdsorptionReaction | None:
-    """Scientifically reclassify and evaluate one concrete site member."""
+    """Evaluate one concrete site member using its current environment."""
     if site.reactant not in gas_energies:
         raise KeyError(
             f"No gas-phase energy supplied for reactant SMILES "
@@ -445,7 +447,8 @@ def get_applicable_reaction_for_member(
             print(f"  BLOCKED iso={site.iso_class} m={index}: clique blocked")
     else:
         try:
-            lc = check_adsorbate_site_lateral(
+            lc = classify_member(
+                check_adsorbate_site_lateral,
                 G,
                 site,
                 index,
@@ -461,6 +464,7 @@ def get_applicable_reaction_for_member(
                 )
         else:
             if lc.stable is None:
+                note_diagnostic("adsorption", site, lc)
                 try:
                     check_site_stability(
                         G,

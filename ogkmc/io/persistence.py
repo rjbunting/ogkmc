@@ -53,9 +53,13 @@ are batched at checkpoint boundaries and writer close.
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import math
 import os
+import pickle
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, TextIO, cast
 
@@ -401,6 +405,110 @@ def _json_safe(o):
     return o
 
 
+def _structure_digest(images: Atoms | list[Atoms]) -> bytes | None:
+    """Fingerprint the mutable EXTXYZ inputs without copying bands or calculators."""
+    frames = [images] if isinstance(images, Atoms) else images
+    digest = hashlib.sha256()
+    for atoms in frames:
+        digest.update(atoms.cell.array.tobytes())
+        digest.update(atoms.pbc.tobytes())
+        results = getattr(atoms.calc, "results", None)
+        # Stream positions and per-atom data straight from their buffers.
+        # Preserve array names, shapes and types as well as values.
+        extra = {}
+        for name, array in atoms.arrays.items():
+            if array.dtype.hasobject or not array.flags.c_contiguous:
+                extra[name] = array
+                continue
+            digest.update(str((name, array.shape, array.dtype.str)).encode())
+            digest.update(array)
+        if atoms.info or atoms.constraints or results or extra:
+            # Only the digest lives in memory. Nothing here is unpickled.
+            try:
+                digest.update(pickle.dumps(
+                    (atoms.info, atoms.constraints, results, extra), protocol=5,
+                ))
+            except (pickle.PickleError, TypeError, AttributeError):
+                # Third-party metadata may be writable but not picklable.
+                # In this case compare the rendered file directly.
+                return None
+    return digest.digest()
+
+
+class _DiagnosticFiles:
+    """Track the last successfully published content of each diagnostic file.
+
+    Each writer starts empty. Its first visit therefore reconciles files on
+    disk against the checkpoint, including files missing from known folders.
+    Later visits compare in memory, without probing the filesystem.
+    """
+
+    def __init__(self) -> None:
+        self._steps: dict[Path, int] = {}
+        self._documents: dict[Path, bytes] = {}
+        self._structures: dict[Path, bytes] = {}
+        self._existing: dict[Path, set[str]] = {}
+
+    def discovery_step(self, path: Path, step: int) -> int:
+        if path not in self._steps:
+            saved = _read_discovery_step(path) if path.is_file() else None
+            self._steps[path] = int(step) if saved is None else saved
+        return self._steps[path]
+
+    def document(self, path: Path, payload: Any) -> bool:
+        # Snapshot contents rather than retaining references to nested,
+        # mutable candidate records and refinement histories.
+        encoded = json.dumps(_json_safe(payload), sort_keys=True)
+        signature = hashlib.sha256(encoded.encode()).digest()
+        previous = self._documents.get(path)
+        if previous == signature:
+            return False
+        if previous is None and path.is_file():
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+            except (UnicodeError, json.JSONDecodeError):
+                saved = None
+            if json.dumps(saved, sort_keys=True) == encoded:
+                self._documents[path] = signature
+                return False
+        _atomic_json(path, payload)
+        self._documents[path] = signature
+        return True
+
+    def clear_results(self, path: Path) -> bool:
+        if path not in self._documents and not self.exists(path.parent, path.name):
+            return False
+        return self.document(path, [])
+
+    def exists(self, folder: Path, filename: str) -> bool:
+        if folder not in self._existing:
+            self._existing[folder] = (
+                {p.name for p in folder.iterdir() if p.is_file()} if folder.is_dir() else set()
+            )
+        return filename in self._existing[folder]
+
+    def structure(self, path: Path, images: Atoms | list[Atoms]) -> bool:
+        signature = _structure_digest(images)
+        if signature is not None and self._structures.get(path) == signature:
+            return False
+        changed = True
+        if path.is_file():
+            # On restart compare the actual EXTXYZ representation, including
+            # its output precision, before replacing an existing snapshot.
+            buffer = io.StringIO()
+            ase_write(buffer, images, format="extxyz")
+            changed = path.read_bytes() != buffer.getvalue().encode()
+        if changed:
+            _atomic_extxyz(path, images)
+        if signature is None:
+            self._structures.pop(path, None)
+        else:
+            self._structures[path] = signature
+        if path.parent in self._existing:
+            self._existing[path.parent].add(path.name)
+        return changed
+
+
 def _finite_float(value) -> float | None:
     if value is None:
         return None
@@ -535,13 +643,16 @@ def _write_neb_refinement_assets(folder: Path, lateral_class) -> bool:
     return wrote
 
 
-def _write_neb_minimum_check_assets(folder: Path, lateral_class) -> bool:
+def _write_neb_minimum_check_assets(
+    folder: Path, lateral_class, diagnostics: _DiagnosticFiles | None = None,
+) -> bool:
     """Retain each periodic candidate, relaxed pose and full source band."""
     rows = getattr(lateral_class, "neb_minimum_checks", [])
-    if not rows:
-        return False
     directory = folder / "minimum_checks"
-    ensure_directory(directory)
+    if not rows:
+        # An emptied set must not leave the previous results authoritative.
+        return diagnostics is not None and diagnostics.clear_results(directory / "results.json")
+    wrote = False
     for index, metadata in enumerate(rows):
         for suffix, attribute in (
             ("candidate", "atoms_neb_minimum_candidates"),
@@ -552,12 +663,20 @@ def _write_neb_minimum_check_assets(folder: Path, lateral_class) -> bool:
             if index >= len(geometries):
                 continue
             atoms = geometries[index]
-            snapshot = (_safe_atoms_copy(atoms) if isinstance(atoms, Atoms)
-                        else [_safe_atoms_copy(image) for image in atoms])
             target = directory / f"candidate_{index:04d}_{suffix}.extxyz"
-            if not target.is_file():
+            if diagnostics is not None:
+                wrote |= diagnostics.structure(target, atoms)
+            elif not target.is_file():
+                snapshot = (_safe_atoms_copy(atoms) if isinstance(atoms, Atoms)
+                            else [_safe_atoms_copy(image) for image in atoms])
                 _atomic_extxyz(target, snapshot)
-        _atomic_json(directory / f"candidate_{index:04d}.json", metadata)
+        target = directory / f"candidate_{index:04d}.json"
+        if diagnostics is not None:
+            wrote |= diagnostics.document(target, metadata)
+        else:
+            _atomic_json(target, metadata)
+    if diagnostics is not None:
+        return diagnostics.document(directory / "results.json", rows) or wrote
     _atomic_json(directory / "results.json", rows)
     return True
 
@@ -780,7 +899,7 @@ class ReactionWriter:
         self._pending_payloads: dict[tuple[str, str, int, int], dict[str, Any]] = {}
         self._reaction_definitions: dict[str, dict[str, Any]] = {}
         self._reconciled_bond_keys: set[tuple[str, str, int, int]] = set()
-        self._bare_neb_signatures: dict[Path, tuple] = {}
+        self._diagnostics = _DiagnosticFiles()
         self._index: ReactionIndexWriter | None = None
         if append and checkpoint_step is not None:
             _quarantine_uncommitted_reaction_folders(
@@ -1503,11 +1622,8 @@ class ReactionWriter:
             / species
             / f"ads_iso{iso}_lat{lat}"
         )
-        if key in self._folder_meta:
-            _write_neb_refinement_assets(folder, lc)
-            return self._folder_paths.get(key, folder)
-
-        ensure_directory(folder)
+        metadata_path = folder / "diagnostic.json"
+        discovery_step = self._diagnostics.discovery_step(metadata_path, step)
         structure_specs = (
             (
                 "occupied_initial",
@@ -1530,19 +1646,12 @@ class ReactionWriter:
                 getattr(lc, "atoms_unoccupied", None),
             ),
         )
-        atom_assets: dict[str, str | None] = {}
-        for key_name, filename, atoms in structure_specs:
-            if atoms is not None:
-                _atomic_extxyz(folder / filename, _safe_atoms_copy(atoms))
-                atom_assets[key_name] = filename
-            else:
-                atom_assets[key_name] = None
-
+        atom_assets = self._diagnostic_structures(folder, structure_specs)
         payload = {
             "artifact_type": "ogkmc-invalid-adsorption-lateral-diagnostic",
             "schema_version": "1",
             "kind": "adsorption",
-            "discovery_step": int(step),
+            "discovery_step": discovery_step,
             "iso_class": iso,
             "lateral_class": lat,
             "reactant_smiles": smiles,
@@ -1563,14 +1672,15 @@ class ReactionWriter:
             "calculator": dict(self._calc_meta),
             "run_id": self.run_id,
         }
-        _atomic_json(folder / "diagnostic.json", payload)
+        if not self._diagnostics.document(metadata_path, payload) and key in self._folder_meta:
+            return folder
         self._folder_meta[key] = {
             "count": 0,
             "first_step": None,
             "last_step": None,
         }
         self._folder_paths[key] = folder
-        self._discovery_steps[key] = int(step)
+        self._discovery_steps[key] = discovery_step
         return folder
 
     # ------------------------------------------------------------------
@@ -1656,24 +1766,12 @@ class ReactionWriter:
             / _smiles_to_dirname(smiles)
             / _kind_folder_name(kind, site.iso_class, lc.lateral_class)
         )
-        signature = (
-            status, reason, tuple(energies.items()), tuple(path_energies or []),
-            tuple((name, id(atoms)) for name, atoms in structures.items()),
-        )
-        if status != "incomplete" and self._bare_neb_signatures.get(folder) == signature:
-            return folder
-
         metadata_path = folder / "diagnostic.json"
-        discovery_step = _read_discovery_step(metadata_path) if metadata_path.is_file() else None
-        ensure_directory(folder)
+        discovery_step = self._diagnostics.discovery_step(metadata_path, step)
         for name, atoms in structures.items():
-            images = (
-                _safe_atoms_copy(atoms) if isinstance(atoms, Atoms)
-                else [_safe_atoms_copy(image) for image in atoms]
-            )
-            _atomic_extxyz(folder / f"{name}.extxyz", images)
-        _write_neb_minimum_check_assets(folder, lc)
-        _atomic_json(metadata_path, {
+            self._diagnostics.structure(folder / f"{name}.extxyz", atoms)
+        _write_neb_minimum_check_assets(folder, lc, self._diagnostics)
+        self._diagnostics.document(metadata_path, {
             "artifact_type": "ogkmc-bare-neb-diagnostic",
             "schema_version": "1",
             "run_id": self.run_id,
@@ -1685,7 +1783,7 @@ class ReactionWriter:
             "purpose": "no-lateral NEB warm start",
             "lateral_interactions": False,
             "seed_only": True,
-            "discovery_step": int(step) if discovery_step is None else discovery_step,
+            "discovery_step": discovery_step,
             "diagnostic_status": status,
             "stable": stable,
             "failure_reason": reason,
@@ -1701,7 +1799,6 @@ class ReactionWriter:
             "atoms": {name: f"{name}.extxyz" for name in structures},
             "calculator": dict(self._calc_meta),
         })
-        self._bare_neb_signatures[folder] = signature
         return folder
 
     def write_invalid_diffusion(self, ds, lc, *, step: int = 0) -> Path:
@@ -1714,8 +1811,7 @@ class ReactionWriter:
         Any partial atoms stored on *lc* remain available for post-mortem
         inspection.
 
-        Idempotent — a second call for the same ``(iso, lat, species)`` is
-        a no-op.
+        Reconcile missing files on the first visit and write only changes.
         """
         iso     = int(ds.iso_class)
         lat     = int(lc.lateral_class)
@@ -1728,57 +1824,10 @@ class ReactionWriter:
             / _diffusion_folder_name(iso, lat)
         )
 
-        if key in self._folder_meta:
-            return self._folder_paths.get(key, folder)
-
-        ensure_directory(folder)
-
-        atoms_a  = getattr(lc, "atoms_a",  None)
-        atoms_b  = getattr(lc, "atoms_b",  None)
-        atoms_ts = getattr(lc, "atoms_ts", None)
-        atoms_a_initial = getattr(lc, "atoms_a_initial", None)
-        atoms_b_initial = getattr(lc, "atoms_b_initial", None)
-        if atoms_a_initial is not None:
-            _atomic_extxyz(
-                folder / "state_a_initial.extxyz",
-                _safe_atoms_copy(atoms_a_initial),
-            )
-        if atoms_b_initial is not None:
-            _atomic_extxyz(
-                folder / "state_b_initial.extxyz",
-                _safe_atoms_copy(atoms_b_initial),
-            )
-        if atoms_a is not None:
-            _atomic_extxyz(folder / "state_a.extxyz", _safe_atoms_copy(atoms_a))
-        if atoms_b is not None:
-            _atomic_extxyz(folder / "state_b.extxyz", _safe_atoms_copy(atoms_b))
-        if atoms_ts is not None:
-            _atomic_extxyz(folder / "ts.extxyz", _safe_atoms_copy(atoms_ts))
-        atoms_neb_path_initial = getattr(lc, "atoms_neb_path_initial", None)
-        if atoms_neb_path_initial:
-            _atomic_extxyz(
-                folder / "neb_path_initial.extxyz",
-                [_safe_atoms_copy(image) for image in atoms_neb_path_initial],
-            )
-        atoms_neb_path = getattr(lc, "atoms_neb_path", None)
-        if atoms_neb_path:
-            _atomic_extxyz(
-                folder / "neb_path.extxyz",
-                [_safe_atoms_copy(image) for image in atoms_neb_path],
-            )
-        _write_neb_refinement_assets(folder, lc)
-
+        folder = self._folder_paths.get(key, folder)
+        atom_assets = self._transition_diagnostics(folder, lc, ("a", "b"))
         metadata_path = folder / "reaction.json"
-        existing_discovery_step = (
-            _read_discovery_step(metadata_path)
-            if metadata_path.is_file()
-            else None
-        )
-        discovery_step = (
-            int(step)
-            if existing_discovery_step is None
-            else existing_discovery_step
-        )
+        discovery_step = self._diagnostics.discovery_step(metadata_path, step)
         failure_reason = getattr(lc, "last_failure_reason", None)
         composite = getattr(lc, "direct_event_status", None) == "composite"
         invalid_reason = (
@@ -1864,47 +1913,7 @@ class ReactionWriter:
                 "state_b":   None if getattr(lc, "energy_b",  None) is None else float(lc.energy_b),
                 "transition": None if getattr(lc, "energy_ts", None) is None else float(lc.energy_ts),
             },
-            "atoms": {
-                "state_a_initial": (
-                    "state_a_initial.extxyz"
-                    if atoms_a_initial is not None
-                    else None
-                ),
-                "state_b_initial": (
-                    "state_b_initial.extxyz"
-                    if atoms_b_initial is not None
-                    else None
-                ),
-                "state_a": (
-                    "state_a.extxyz" if atoms_a is not None else None
-                ),
-                "state_b": (
-                    "state_b.extxyz" if atoms_b is not None else None
-                ),
-                "transition": (
-                    "ts.extxyz" if atoms_ts is not None else None
-                ),
-                "neb_refinement_initial": (
-                    "neb_refinement_initial.extxyz"
-                    if getattr(lc, "atoms_neb_refinement_initial", None)
-                    is not None
-                    else None
-                ),
-                "neb_refinement_final": (
-                    "neb_refinement_final.extxyz"
-                    if getattr(lc, "atoms_neb_refinement_final", None)
-                    is not None
-                    else None
-                ),
-                "neb_path_initial": (
-                    "neb_path_initial.extxyz"
-                    if atoms_neb_path_initial
-                    else None
-                ),
-                "neb_path": (
-                    "neb_path.extxyz" if atoms_neb_path else None
-                ),
-            },
+            "atoms": atom_assets,
             "calculator": dict(self._calc_meta),
         }
         payload["run_id"] = self.run_id
@@ -1914,28 +1923,72 @@ class ReactionWriter:
             iso,
             lat,
         )
-        _atomic_json(metadata_path, payload)
+        return self._publish_invalid_transition(key, folder, payload)
 
-        self._folder_meta[key] = {"count": 0, "first_step": None, "last_step": None}
+    def _diagnostic_structures(
+        self,
+        folder: Path,
+        specs: Iterable[tuple[str, str, Any]],
+    ) -> dict[str, str | None]:
+        assets: dict[str, str | None] = {}
+        for name, filename, images in specs:
+            if images is not None and (isinstance(images, Atoms) or len(images)):
+                self._diagnostics.structure(folder / filename, images)
+                assets[name] = filename
+            else:
+                # A partial checkpoint can have fewer snapshots than the
+                # existing diagnostic. Preserve the files it already names.
+                assets[name] = filename if self._diagnostics.exists(folder, filename) else None
+        return assets
+
+    def _transition_diagnostics(
+        self, folder: Path, lc, endpoints: tuple[str, str],
+    ) -> dict[str, str | None]:
+        _write_neb_minimum_check_assets(folder, lc, self._diagnostics)
+        names = [
+            f"state_{endpoint}{suffix}"
+            for suffix in ("_initial", "")
+            for endpoint in endpoints
+        ]
+        if endpoints == ("ab", "c"):
+            names.extend(("state_c_gas_reference", "gas_molecule"))
+        names.extend(("ts", "neb_refinement_initial", "neb_refinement_final",
+                      "neb_path_initial", "neb_path"))
+        return self._diagnostic_structures(folder, (
+            (
+                "transition" if name == "ts" else name,
+                f"{name}.extxyz",
+                getattr(lc, "atoms_" + name.removeprefix("state_"), None),
+            )
+            for name in names
+        ))
+
+    def _publish_invalid_transition(
+        self,
+        key: tuple[str, str, int, int],
+        folder: Path,
+        payload: dict[str, Any],
+    ) -> Path:
+        """Publish metadata last, then expose the matching index definition."""
+        changed = self._diagnostics.document(folder / "reaction.json", payload)
+        if not changed and key in self._folder_meta:
+            return folder
+        self._pending_payloads.pop(key, None)
+        self._folder_meta[key] = dict(payload["stats"])
         self._folder_paths[key] = folder
-        self._discovery_steps[key] = discovery_step
+        self._discovery_steps[key] = payload["discovery_step"]
         definition = reaction_definition_from_document(
-            payload,
-            folder=folder.relative_to(self.output_dir),
-            run_id=self.run_id,
+            payload, folder=folder.relative_to(self.output_dir), run_id=self.run_id,
         )
-        reaction_id = str(definition["reaction_id"])
-        self._reaction_definitions[reaction_id] = definition
         if self._index is not None:
             self._index.register(definition)
+        self._reaction_definitions[str(definition["reaction_id"])] = definition
         _log.info(
-            "ReactionWriter: wrote invalid diffusion folder "
-            "species=%s iso=%d lat=%d  reason=%s",
-            species, iso, lat, invalid_reason,
+            "ReactionWriter: recorded invalid %s folder %s reason=%s",
+            payload["kind"], folder, payload["invalid_reason"],
         )
         return folder
 
-    # ------------------------------------------------------------------
     def write_invalid_bond(self, brs, lc, *, step: int = 0) -> Path:
         """Write endpoint and NEB diagnostics for an invalid bond candidate."""
         iso = int(brs.iso_class)
@@ -1953,85 +2006,10 @@ class ReactionWriter:
             / _kind_folder_name("bond", iso, lat)
         )
         folder = self._folder_paths.get(key, folder)
-        ensure_directory(folder)
-        _write_neb_minimum_check_assets(folder, lc)
         _prepare_bond_gas_reference_assets(brs, lc)
-        structure_specs = (
-            ("state_ab_initial", "state_ab_initial.extxyz", getattr(lc, "atoms_ab_initial", None)),
-            ("state_c_initial", "state_c_initial.extxyz", getattr(lc, "atoms_c_initial", None)),
-            ("state_ab", "state_ab.extxyz", getattr(lc, "atoms_ab", None)),
-            ("state_c", "state_c.extxyz", getattr(lc, "atoms_c", None)),
-            (
-                "state_c_gas_reference",
-                "state_c_gas_reference.extxyz",
-                getattr(lc, "atoms_c_gas_reference", None),
-            ),
-            (
-                "gas_molecule",
-                "gas_molecule.extxyz",
-                getattr(lc, "atoms_gas_molecule", None),
-            ),
-            ("transition", "ts.extxyz", getattr(lc, "atoms_ts", None)),
-            (
-                "neb_refinement_initial",
-                "neb_refinement_initial.extxyz",
-                getattr(lc, "atoms_neb_refinement_initial", None),
-            ),
-            (
-                "neb_refinement_final",
-                "neb_refinement_final.extxyz",
-                getattr(lc, "atoms_neb_refinement_final", None),
-            ),
-        )
-        path_specs = (
-            (
-                "neb_path_initial",
-                "neb_path_initial.extxyz",
-                "atoms_neb_path_initial",
-            ),
-            ("neb_path", "neb_path.extxyz", "atoms_neb_path"),
-        )
-        if key in self._folder_meta:
-            missing_structure = any(
-                atoms is not None and not (folder / filename).is_file()
-                for _, filename, atoms in structure_specs
-            )
-            missing_path = any(
-                getattr(lc, attribute, None)
-                and not (folder / filename).is_file()
-                for _, filename, attribute in path_specs
-            )
-            if not missing_structure and not missing_path:
-                return self._folder_paths.get(key, folder)
-
-        atom_assets: dict[str, str | None] = {}
-        for key_name, filename, atoms in structure_specs:
-            path = folder / filename
-            if atoms is not None and not path.is_file():
-                _atomic_extxyz(path, _safe_atoms_copy(atoms))
-            atom_assets[key_name] = filename if path.is_file() else None
-
-        for key_name, filename, attribute in path_specs:
-            images = getattr(lc, attribute, None)
-            path = folder / filename
-            if images and not path.is_file():
-                _atomic_extxyz(
-                    path,
-                    [_safe_atoms_copy(image) for image in images],
-                )
-            atom_assets[key_name] = filename if path.is_file() else None
-
+        atom_assets = self._transition_diagnostics(folder, lc, ("ab", "c"))
         metadata_path = folder / "reaction.json"
-        existing_discovery_step = (
-            _read_discovery_step(metadata_path)
-            if metadata_path.is_file()
-            else None
-        )
-        discovery_step = (
-            int(step)
-            if existing_discovery_step is None
-            else existing_discovery_step
-        )
+        discovery_step = self._diagnostics.discovery_step(metadata_path, step)
         failure_reason = getattr(lc, "last_failure_reason", None)
         composite = getattr(lc, "direct_event_status", None) == "composite"
         invalid_reason = (
@@ -2157,33 +2135,7 @@ class ReactionWriter:
             iso,
             lat,
         )
-        _atomic_json(metadata_path, payload)
-
-        self._folder_meta[key] = {
-            "count": 0,
-            "first_step": None,
-            "last_step": None,
-        }
-        self._folder_paths[key] = folder
-        self._discovery_steps[key] = discovery_step
-        definition = reaction_definition_from_document(
-            payload,
-            folder=folder.relative_to(self.output_dir),
-            run_id=self.run_id,
-        )
-        reaction_id = str(definition["reaction_id"])
-        self._reaction_definitions[reaction_id] = definition
-        if self._index is not None:
-            self._index.register(definition)
-        _log.info(
-            "ReactionWriter: wrote invalid bond folder "
-            "species=%s iso=%d lat=%d reason=%s",
-            species,
-            iso,
-            lat,
-            invalid_reason,
-        )
-        return folder
+        return self._publish_invalid_transition(key, folder, payload)
 
     # ------------------------------------------------------------------
     def record(

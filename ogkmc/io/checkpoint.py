@@ -44,7 +44,7 @@ class CheckpointState:
 	adsorbate_sites: list
 	diffusion_sites: list
 	bond_sites: list
-	reactants: list
+	reactants: list | dict[str, float]
 	frozen_indices: list[int] | None
 	history: list
 	reaction_counts: dict
@@ -56,6 +56,10 @@ class CheckpointState:
 	committed_event_offset: int | None = None
 	# Optional for older v4 snapshots and runs without trajectory output.
 	committed_trajectory_offset: int | None = None
+	# Optional on older snapshots, which accumulated only a single float.
+	time_residual_s: float = 0.0
+	# The channel lists alone cannot represent interleaved network growth.
+	reaction_site_order: tuple[str, ...] | None = None
 
 
 def _is_hashable(value) -> bool:
@@ -171,11 +175,13 @@ def make_checkpoint_state(
 	*,
 	step: int,
 	time_s: float,
+	time_residual_s: float = 0.0,
+	reaction_site_order: tuple[str, ...] | None = None,
 	graph,
 	adsorbate_sites: list,
 	diffusion_sites: list | None = None,
 	bond_sites: list | None = None,
-	reactants: list | None = None,
+	reactants: list | dict[str, float] | None = None,
 	frozen_indices: list[int] | None = None,
 	history: list | None = None,
 	reaction_counts: dict | None = None,
@@ -195,7 +201,7 @@ def make_checkpoint_state(
 		"adsorbate_sites": list(adsorbate_sites or []),
 		"diffusion_sites": list(diffusion_sites or []),
 		"bond_sites": list(bond_sites or []),
-		"reactants": list(reactants or []),
+		"reactants": dict(reactants) if isinstance(reactants, dict) else list(reactants or []),
 		"history": list(history or []),
 		"reaction_counts": dict(reaction_counts or {}),
 		"rng_state": rng_state,
@@ -205,6 +211,8 @@ def make_checkpoint_state(
 		schema_version=CHECKPOINT_SCHEMA_VERSION,
 		step=int(step),
 		time_s=float(time_s),
+		time_residual_s=float(time_residual_s),
+		reaction_site_order=reaction_site_order,
 		graph=stripped["graph"],
 		adsorbate_sites=stripped["adsorbate_sites"],
 		diffusion_sites=stripped["diffusion_sites"],
@@ -268,6 +276,19 @@ def load_checkpoint(path: str | Path) -> CheckpointState:
 			f"checkpoint schema_version={state.schema_version!r} does not match "
 			f"{CHECKPOINT_SCHEMA_VERSION!r}"
 		)
+	# Verify the sampling order before a configured resume can trim log tails.
+	order = state.reaction_site_order
+	if order is not None:
+		from ogkmc.sites.identity import site_identifier
+
+		groups = (state.adsorbate_sites, state.diffusion_sites, state.bond_sites)
+		ids = {site_identifier(site) for sites in groups for site in sites}
+		if (
+			len(ids) != sum(map(len, groups))
+			or len(order) != len(ids)
+			or set(order) != ids
+		):
+			raise ValueError("checkpoint reaction site order does not match the network")
 	return state
 
 

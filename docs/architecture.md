@@ -49,17 +49,35 @@ local recomputation, dynamic network expansion, outputs, checkpoints, and the
 canonical RNG restart state. Each result also carries run-scoped counters,
 gauges, and accumulated wall-clock timings.
 
+For configured runs, the YAML or TOML `kmc.n_steps` is the final step target.
+The workflow subtracts the checkpoint step before starting the KMC session.
+The standalone Python `run_kmc_steps` function and typed `KMCSettings` accept
+the number of events to execute in one call. Configured runs at or beyond
+the target skip the calculator and KMC session while reconciling outputs.
+
 The KMC system retains iterable reactant inputs, including generators, before
 reading their electronic energies, free energies, partial pressures, or
-checkpoint data. All consumers therefore use the same gas reservoir.
+checkpoint data. For a Python dictionary input, checkpoints preserve the
+SMILES-to-energy mapping, including species with identical energies. The
+graph registry stores the gas data for additional species activated during
+network expansion.
+
+The KMC clock carries the rounding error from each addition into subsequent
+steps. Consecutive absolute timestamps can still coincide when a waiting
+time is smaller than the spacing between representable times. Use the event
+log's `tau_s` for individual waits. Results and checkpoints include
+`time_residual_s`. Configured runs restore it automatically. When resuming
+with `run_kmc_steps`, pass `initial_time_s=state.time_s` and
+`initial_time_residual_s=state.time_residual_s`. Older checkpoints start
+with a zero residual.
 
 When diffusion is enabled, both feed species and generated surface products
 receive a diffusion search. Runtime expansion performs this search even when
 a product yields no new bond templates, all proposed templates are filtered
 out, or its bond network was already expanded. A completed search with no
 legal hops is remembered. Newly discovered hops are evaluated and inserted
-into the KMC rate index; repeated expansion preserves existing channels and
-their rates. Setting `diffusion.enabled: false` disables these searches.
+into the KMC rate index. Setting `diffusion.enabled: false` disables these
+searches.
 
 Before accepting a gas reference, `build_reactant` compares the graph built
 from its final coordinates with the bonds specified by the input SMILES,
@@ -79,19 +97,45 @@ coordinates. Force convergence alone does not satisfy this connectivity check.
 
 The live NetworkX graph contains the catalyst atoms, materialized adsorbate
 atoms, and site bookkeeping. Each concrete adsorbate placement stores its own
-occupancy. Reverse indexes then connect occupied surface cliques to the affected
-adsorption, diffusion, and bond-reaction members. After an event, the KMC engine
-uses these indexes to update the local rate neighborhood in electronic-only
-runs. Free-energy runs refresh all active reaction members because vibrations
-include the entire occupied surface.
+occupancy. After each event, reverse indexes identify the adsorption, diffusion,
+and bond-reaction members that need new rates. Electronic and free-energy
+runs use the same lookup rules.
+
+With lateral interactions disabled, only members that use a changed binding
+clique need an update. The first successful classification of each member
+is reused for the rest of that KMC run. Blocking, direction, gas pressure,
+and rate eligibility are still evaluated when the member is refreshed.
+Rate caches use the exact numerical inputs, including the transmission
+coefficient. Execution checks all destination cliques before changing
+occupancy. A product can reuse a clique vacated by its own reaction.
+With interactions enabled, the lookup includes the configured surface shells.
+Even at zero shells, distinct cliques can share a surface atom and influence
+each other's environment.
 
 Each adsorption, diffusion, and bond site has a persisted `site_id`, and
 `(site_id, member_index)` identifies one concrete member. These stable in-run
 handles survive checkpoint copying and allow dynamic discovery to recognize a
 reconstructed site without using a Python object address. When the network
-expands, OGKMC appends only new leaves to the reaction-rate index and retains
-the existing reaction objects and rates. The segment tree expands only when it
-runs out of capacity.
+expands, OGKMC appends only new leaves to the reaction-rate index. Before the
+next draw it rechecks active diffusion and bond classes with saved intermediate
+geometries against the updated network. If newly registered steps explain a
+direct event, all members of that direct class lose their rates. This check
+uses stored structures and requires no new barrier search. The segment tree
+expands only when it runs out of capacity.
+
+New checkpoints store `reaction_site_order` as a sequence of stable site IDs.
+With member order fixed within each site, this restores the same cumulative
+rate intervals after expansions that interleave different reaction channels.
+The configured workflow restores the order automatically. Standalone Python
+callers can pass `initial_reaction_site_order=state.reaction_site_order` to
+`run_kmc_steps`. Older snapshots use channel order because they lack this
+information.
+
+The rate index batches the changed leaves into one segment-tree update.
+For each affected diffusion or bond site, it checks each active transition
+class once during installation. If a class becomes inadmissible, the same
+batch removes all its active members, including those outside the local
+neighborhood.
 
 Site membership becomes immutable when a site enters the reaction index. A new
 network discovery therefore adds a complete site instead of appending members
@@ -273,11 +317,6 @@ molecule, so all channels use the same environment and the cycle closes.
 For other cells and coverages, increase the hop count until the relevant
 energies converge; two hops are not a universal cutoff. See the
 [range configuration](configuration.md#lateral-interaction-range).
-
-When `free_energy.enabled: true`, calculation structures already include all
-occupied adsorbates in the simulated cell, irrespective of the local shell
-setting. The finite-hop truncation described here applies to electronic-only
-local environments.
 
 ## Rates and free energy
 

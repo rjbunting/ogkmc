@@ -73,6 +73,8 @@ from ogkmc.sites.stability.intermediate_pruning import (
     intermediate_pruning_network_signature,
     mark_composite_direct_event,
 )
+from ogkmc.reactions._diagnostics import note_diagnostic
+from ogkmc.reactions._lateral import classify_member
 from ogkmc.reactions.rates import (
     EA_MIN,
     DEFAULT_TRANSMISSION_COEFFICIENT,
@@ -157,19 +159,17 @@ def _reclassify_persisted_diffusion_intermediate(
     nl_mult: float,
 ) -> None:
     """Recheck a saved refinement after restart or network expansion."""
-    if (
-        not direct_event_is_admissible(lateral_class)
-        or lateral_class.stable is False
-        or bool(getattr(lateral_class, "last_failure_reason", None))
-    ):
-        return
     metadata = getattr(lateral_class, "neb_intermediate_refinement", None)
+    if not isinstance(metadata, dict):
+        return  # No saved intermediate. Rate evaluation checks validity below.
     initial = getattr(lateral_class, "atoms_neb_refinement_initial", None)
     final = getattr(lateral_class, "atoms_neb_refinement_final", None)
     if (
-        not isinstance(metadata, dict)
-        or not isinstance(initial, Atoms)
+        not isinstance(initial, Atoms)
         or not isinstance(final, Atoms)
+        or lateral_class.stable is False
+        or getattr(lateral_class, "last_failure_reason", None)
+        or not direct_event_is_admissible(lateral_class)
     ):
         return
     current_network_signature = intermediate_pruning_network_signature(
@@ -207,6 +207,7 @@ def _reclassify_persisted_diffusion_intermediate(
     )
     if certificate is not None:
         mark_composite_direct_event(lateral_class, certificate)
+        note_diagnostic("diffusion", site, lateral_class)
     lateral_class.direct_event_network_signature = current_network_signature
 
 
@@ -338,9 +339,20 @@ def _diffusion_energetics_cached(
         and getattr(lc, "g_b",  None) is not None
         and getattr(lc, "g_ts", None) is not None
     )
+    if use_g:
+        e_a  = float(lc.g_a)    # type: ignore[arg-type]
+        e_b  = float(lc.g_b)    # type: ignore[arg-type]
+        e_ts = float(lc.g_ts)   # type: ignore[arg-type]
+    else:
+        e_a  = float(lc.energy_a)   # type: ignore[arg-type]
+        e_b  = float(lc.energy_b)   # type: ignore[arg-type]
+        e_ts = float(lc.energy_ts)  # type: ignore[arg-type]
+    # Exact inputs keep tiny positive coefficients distinct from zero.
+    # Include the selected energies so old rounded checkpoint keys cannot hit.
     key = (
-        round(float(temperature),              9),
-        round(float(transmission_coefficient), 9),
+        float(temperature),
+        float(transmission_coefficient),
+        e_a, e_b, e_ts,
         str(direction),
         bool(use_g),
     )
@@ -352,14 +364,6 @@ def _diffusion_energetics_cached(
     if hit is not None:
         return hit
 
-    if use_g:
-        e_a  = float(lc.g_a)    # type: ignore[arg-type]
-        e_b  = float(lc.g_b)    # type: ignore[arg-type]
-        e_ts = float(lc.g_ts)   # type: ignore[arg-type]
-    else:
-        e_a  = float(lc.energy_a)   # type: ignore[arg-type]
-        e_b  = float(lc.energy_b)   # type: ignore[arg-type]
-        e_ts = float(lc.energy_ts)  # type: ignore[arg-type]
     if not all(np.isfinite(value) for value in (e_a, e_b, e_ts)):
         raise ValueError(
             f"diffusion energies must be finite, got {(e_a, e_b, e_ts)!r}"
@@ -386,8 +390,8 @@ def _diffusion_energetics_cached(
 
     out_fwd = _make("a_to_b")
     out_rev = _make("b_to_a")
-    cache[key[:2] + ("a_to_b", bool(use_g))] = out_fwd
-    cache[key[:2] + ("b_to_a", bool(use_g))] = out_rev
+    cache[key[:-2] + ("a_to_b", bool(use_g))] = out_fwd
+    cache[key[:-2] + ("b_to_a", bool(use_g))] = out_rev
 
     return out_fwd if direction == "a_to_b" else out_rev
 
@@ -502,7 +506,7 @@ def get_applicable_diffusion_for_member(
     calculation_cache_lookup_enabled: bool = False,
     update_site_cache: bool = True,
 ) -> DiffusionReaction | None:
-    """Scientifically reclassify and evaluate one concrete diffusion member."""
+    """Evaluate one concrete diffusion member using its current environment."""
     if not hasattr(ds, "_member_lc"):
         ds._member_lc = {}
     index = int(member_index)
@@ -562,7 +566,10 @@ def get_applicable_diffusion_for_member(
                     index,
                     n_shells=lateral_shells,
                 )
-            lc = check_diffusion_site_lateral(
+                if getattr(bare_lc, "_seed_only", False):
+                    note_diagnostic("diffusion", ds, bare_lc, changed=False)
+            lc = classify_member(
+                check_diffusion_site_lateral,
                 G,
                 ds,
                 index,
@@ -617,6 +624,7 @@ def get_applicable_diffusion_for_member(
                         capture_lc, "last_failure_reason", None,
                     )
                 ):
+                    note_diagnostic("diffusion", ds, bare_lc)
                     try:
                         check_diffusion_stability(
                             G,
@@ -705,6 +713,7 @@ def get_applicable_diffusion_for_member(
                 and direct_event_is_admissible(lc)
                 and not getattr(lc, "last_failure_reason", None)
             ):
+                note_diagnostic("diffusion", ds, lc)
                 try:
                     check_diffusion_stability(
                         G,
@@ -809,6 +818,8 @@ def get_applicable_diffusion_for_member(
                 )
             else:
                 ds._member_lc.pop(index, None)
+                # A formerly seed-only class may now be a live, invalid channel.
+                note_diagnostic("diffusion", ds, lc, changed=False)
 
     if update_site_cache:
         _replace_cached_member_diffusion(ds, index, reaction)
@@ -1130,7 +1141,7 @@ def fast_diffusion_for_member(
 
        The KMC main loop uses
        :func:`get_applicable_diffusion_for_member`, which reclassifies the
-       affected member before consulting stability data.  This helper is
+       affected member whenever lateral interactions are enabled. This helper is
        provided only for callers that maintain their own invalidation
        discipline.
     """

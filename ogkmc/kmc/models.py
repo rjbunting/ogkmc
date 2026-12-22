@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, fields
+from math import isfinite
 import random
 from typing import Any, Callable, Iterable, Mapping, TypeAlias
 
@@ -457,6 +458,8 @@ class KMCResumeState:
     history: KMCEventHistory = field(default_factory=list)
     reaction_counts: Mapping[str, int] = field(default_factory=dict)
     rng_state: Mapping[str, Any] | None = None
+    time_residual_s: float = 0.0
+    reaction_site_order: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -482,6 +485,23 @@ class KMCRuntime:
     current_time_s: float
     start_step: int
     steps_executed: int = 0
+    time_residual_s: float = 0.0
+
+    def advance_time(self, tau_s: float) -> None:
+        """Accumulate waiting times below the spacing of the absolute clock."""
+        # TwoSum recovers the rounding error even if the new waiting time is
+        # larger than all previous ones. Fold it into the saved low part and
+        # renormalise the pair without forcing an artificial minimum step.
+        previous = self.current_time_s
+        total = previous + tau_s
+        added = total - previous
+        error = (previous - (total - added)) + (tau_s - added)
+        low = self.time_residual_s + error
+        current = total + low
+        if not isfinite(current):
+            raise OverflowError("KMC time exceeds the finite floating-point range")
+        self.current_time_s = current
+        self.time_residual_s = (total - current) + low
 
 
 @dataclass(frozen=True)
@@ -530,6 +550,7 @@ class KMCRunResult:
     termination_reason: str = "requested_steps_completed"
     wall_time_s: float | None = None
     performance: PerformanceSnapshot = field(default_factory=dict)
+    time_residual_s: float = 0.0
 
     @property
     def simulated_time_s(self) -> float:
@@ -540,6 +561,7 @@ class KMCRunResult:
         """Return the historic mapping produced by :func:`run_kmc_steps`."""
         return {
             "time": self.time_s,
+            "time_residual_s": self.time_residual_s,
             "simulated_time_s": self.simulated_time_s,
             "wall_time_s": self.wall_time_s,
             "steps_executed": self.steps_executed,

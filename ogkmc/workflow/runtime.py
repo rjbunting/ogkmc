@@ -8,12 +8,13 @@ import json
 import logging
 import os
 import socket
+import stat
 import threading
 import uuid
 from pathlib import Path
 
 from ogkmc.io.calculation_cache import initialise_calculation_database
-from ogkmc.io.checkpoint import CheckpointWriter, load_checkpoint
+from ogkmc.io.checkpoint import CheckpointState, CheckpointWriter, load_checkpoint
 from ogkmc.io.event_log import reconcile_event_log
 from ogkmc.io.persistence import ReactionWriter
 from ogkmc.io.resume_contract import make_resume_contract, verify_resume_contract
@@ -67,14 +68,16 @@ def managed_output_paths(cfg) -> tuple[Path, ...]:
         "checkpoint.pkl",
     )
     paths = {output_dir / str(relative) for relative in relative_paths}
-    if cfg.checkpoint.enabled and cfg.checkpoint.path:
-        paths.add(Path(cfg.checkpoint.path))
+    checkpoint_path = cfg.checkpoint.path_for(output_dir)
+    if checkpoint_path is not None:
+        paths.add(checkpoint_path)
     return tuple(sorted(paths, key=lambda path: str(path)))
 
 
 def managed_output_collisions(cfg) -> tuple[Path, ...]:
     """Return existing managed paths that make a fresh run unsafe."""
-    if cfg.checkpoint.resume_from:
+    checkpoint_path = cfg.checkpoint.path_for(cfg.output.dir)
+    if checkpoint_path is not None and checkpoint_path.is_file():
         return ()
     return tuple(path for path in managed_output_paths(cfg) if path.exists())
 
@@ -88,8 +91,8 @@ def ensure_run_output_available(cfg) -> None:
     raise OutputCollisionError(
         "fresh run refused because output artifacts already exist:\n"
         f"{rendered}\n"
-        "Choose a new output.dir, or set checkpoint.resume_from to continue "
-        "the existing run."
+        "Choose a new output.dir for a fresh run, or point checkpoint.path "
+        "at the existing run's checkpoint."
     )
 
 
@@ -227,30 +230,41 @@ def configured_run_lock(output_dir: str | Path):
             _ACTIVE_RUN_LOCKS.discard(lock_key)
 
 
-def resolve_run_identity(cfg) -> RunIdentity:
-    """Resolve output paths, checkpoint state, and the shared run UUID."""
+def read_run_checkpoint(cfg) -> tuple[CheckpointState | None, str | None, list[str]]:
+    """Inspect the configured snapshot without creating or reconciling outputs."""
     output_dir = Path(cfg.output.dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    path = cfg.checkpoint.path_for(output_dir)
+    if path is None:
+        return None, None, []
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise ValueError(f"checkpoint.path is a broken symbolic link: {path}") from None
+        return None, None, []
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"checkpoint.path is not a regular file: {path}")
+    try:
+        state = load_checkpoint(path)
+    except Exception as exc:
+        raise ValueError(f"checkpoint.path could not be loaded: {path}: {exc}") from exc
+    if not isinstance(state.metadata, dict):
+        raise ValueError("checkpoint metadata is malformed")
+    if isinstance(state.step, bool) or not isinstance(state.step, int) or state.step < 0:
+        raise ValueError(f"invalid checkpoint step: {state.step!r}")
+
     manifest_path = output_dir / cfg.output.run_manifest_filename
-    resume_state = (
-        load_checkpoint(cfg.checkpoint.resume_from)
-        if cfg.checkpoint.resume_from
-        else None
-    )
-
-    manifest_run_id: str | None = None
-    if cfg.checkpoint.resume_from and manifest_path.is_file():
+    manifest_run_id = None
+    if manifest_path.exists():
         try:
-            manifest_run_id = str(
-                json.loads(manifest_path.read_text(encoding="utf-8")).get("run_id")
-                or ""
-            )
-        except (OSError, json.JSONDecodeError, TypeError):
-            manifest_run_id = None
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"configured run manifest is unreadable: {manifest_path}") from exc
+        if not isinstance(manifest, dict):
+            raise ValueError(f"configured run manifest must contain a JSON object: {manifest_path}")
+        manifest_run_id = str(manifest.get("run_id") or "")
 
-    checkpoint_run_id = (
-        None if resume_state is None else resume_state.metadata.get("run_id")
-    )
+    checkpoint_run_id = state.metadata.get("run_id")
     if (
         manifest_run_id
         and checkpoint_run_id is not None
@@ -261,39 +275,48 @@ def resolve_run_identity(cfg) -> RunIdentity:
             f"{checkpoint_run_id!r} != {manifest_run_id!r}"
         )
 
+    warnings = []
+    stored_contract = state.metadata.get("resume_contract")
+    if stored_contract is None:
+        if cfg.bond.enabled or state.bond_sites:
+            # Legacy bond templates may contain an incorrect hydrogen inventory.
+            raise ValueError(
+                "Checkpoint has no scientific resume fingerprint; its "
+                "bond-template atom inventory cannot be verified for a bond-network "
+                "run. Start a fresh run in a new output directory with "
+                "an unused checkpoint path."
+            )
+        warnings.append(
+            "Checkpoint has no scientific resume fingerprint; accepting this "
+            "legacy checkpoint with step-based event reconciliation."
+        )
+    elif not isinstance(stored_contract, dict):
+        raise ValueError("checkpoint resume_contract metadata is malformed")
+    else:
+        build_change = verify_resume_contract(cfg, stored_contract)
+        if build_change:
+            warnings.append(build_change)
+
     run_id = manifest_run_id or (
         str(checkpoint_run_id) if checkpoint_run_id is not None else None
     )
+    return state, run_id, warnings
+
+
+def resolve_run_identity(cfg) -> RunIdentity:
+    """Resolve output paths, checkpoint state, and the shared run UUID."""
+    output_dir = Path(cfg.output.dir)
+    manifest_path = output_dir / cfg.output.run_manifest_filename
+    resume_state, run_id, warnings = read_run_checkpoint(cfg)
+    for warning in warnings:
+        _log.warning("%s", warning)
+    if resume_state is None:
+        # A missing checkpoint never grants permission to reuse existing outputs.
+        ensure_run_output_available(cfg)
+    output_dir.mkdir(parents=True, exist_ok=True)
     resolved_run_id = run_id or str(uuid.uuid4())
     event_commit = None
     if resume_state is not None:
-        stored_contract = resume_state.metadata.get("resume_contract")
-        if stored_contract is None:
-            if (
-                cfg.bond.enabled
-                or bool(resume_state.bond_sites)
-            ):
-                # Legacy bond templates may contain an incorrect hydrogen
-                # inventory. A partial cache reset cannot verify the restored
-                # reaction network.
-                raise ValueError(
-                    "Checkpoint has no scientific resume fingerprint; its "
-                    "bond-template atom inventory "
-                    "cannot be verified for a bond-network "
-                    "run. Start a fresh run in a new output directory with "
-                    "checkpoint.resume_from unset."
-                )
-            _log.warning(
-                "Checkpoint has no scientific resume fingerprint; accepting this "
-                "legacy checkpoint with step-based event reconciliation."
-            )
-        elif not isinstance(stored_contract, dict):
-            raise ValueError("checkpoint resume_contract metadata is malformed")
-        else:
-            build_change = verify_resume_contract(cfg, stored_contract)
-            if build_change:
-                _log.warning("%s", build_change)
-
         event_commit = reconcile_event_log(
             output_dir / cfg.output.reactions_filename,
             checkpoint_step=int(resume_state.step),
@@ -586,10 +609,8 @@ def create_output_sinks(
                     valid=bool(definition.get("valid", True)),
                 )
         checkpoint = None
-        if cfg.checkpoint.enabled:
-            checkpoint_path = cfg.checkpoint.path or str(
-                identity.output_dir / "checkpoint.pkl"
-            )
+        checkpoint_path = cfg.checkpoint.path_for(identity.output_dir)
+        if checkpoint_path is not None:
             checkpoint = CheckpointWriter(
                 checkpoint_path,
                 every_n_steps=cfg.checkpoint.every_n_steps,
@@ -632,6 +653,8 @@ def resolve_kmc_resume(identity: RunIdentity) -> KMCResumeState:
     return KMCResumeState(
         step=int(state.step),
         time_s=float(state.time_s),
+        time_residual_s=float(getattr(state, "time_residual_s", 0.0)),
+        reaction_site_order=getattr(state, "reaction_site_order", None),
         history=history,
         reaction_counts=dict(state.reaction_counts),
         rng_state=getattr(state, "rng_state", None),
@@ -648,6 +671,7 @@ __all__ = [
     "ensure_run_output_available",
     "managed_output_collisions",
     "managed_output_paths",
+    "read_run_checkpoint",
     "resolve_channel_runtime",
     "resolve_kmc_resume",
     "resolve_run_identity",

@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Any
 
 from ogkmc.io.event_transitions import reaction_transition
 from ogkmc.io.reaction_index import stable_event_id
 from ogkmc.kmc.models import KMCChannels, KMCObservers, KMCRuntime, KMCSettings, KMCSystem
-from ogkmc.sites.adsorbate import AdsorbateSite
-from ogkmc.sites.bond import BondReactionSite
 from ogkmc.kmc.restart import capture_rng_state, reactants_for_checkpoint
+from ogkmc.reactions._diagnostics import DiagnosticSink
 from ogkmc.sites.diffusion import DiffusionSite
 
 
@@ -31,6 +31,93 @@ def persist_bare_neb_calculations(writer, channels: KMCChannels, *, step: int) -
                     write_bare(site, lateral_class, kind=kind, step=step)
 
 
+class KMCDiagnosticQueue:
+    """Reconcile saved classes once, then publish only incoming changes."""
+
+    def __init__(
+        self,
+        system: KMCSystem,
+        channels: KMCChannels,
+        observers: KMCObservers,
+    ) -> None:
+        self.system = system
+        self.channels = channels
+        self.observers = observers
+        self._site_counts: dict[str, int] = {}
+        # These object identities are local to a session. Sites and their
+        # classes remain live in the append-only channel lists.
+        self._pending: dict[tuple[str, int, int], tuple[Any, Any]] = {}
+        self._published: set[tuple[str, int, int, bool]] = set()
+
+    @property
+    def diagnostic_sink(self) -> DiagnosticSink | None:
+        if self.observers.reaction_writer is None and self.observers.summary_collector is None:
+            return None
+        return self.queue_diagnostic
+
+    @staticmethod
+    def _seed_only(lc) -> bool:
+        return bool(getattr(lc, "_seed_only", False) and not getattr(lc, "members", None))
+
+    @staticmethod
+    def _invalid(lc) -> bool:
+        return (
+            getattr(lc, "stable", None) is False
+            or bool(getattr(lc, "last_failure_reason", None))
+            or getattr(lc, "direct_event_status", None) == "composite"
+        )
+
+    def queue_diagnostic(self, kind: str, site, lc, changed: bool = True) -> None:
+        """Deduplicate notifications from symmetry-equivalent members."""
+        key = (kind, id(site), id(lc))
+        if changed or (*key, self._seed_only(lc)) not in self._published:
+            self._pending[key] = (site, lc)
+
+    def _collect_new_sites(self) -> None:
+        # Initialisation (including resume) visits the entire network. Later
+        # network expansion only appends sites, so visit just the new suffix.
+        for kind, sites in (
+            ("diffusion", self.channels.diffusion_sites),
+            ("adsorption", self.system.adsorbate_sites),
+            ("bond", self.channels.bond_sites),
+        ):
+            start = self._site_counts.get(kind, 0)
+            if start == len(sites):
+                continue
+            for site in sites[start:]:
+                for lc in site.lateral_classes:
+                    if self._invalid(lc) or self._seed_only(lc):
+                        self.queue_diagnostic(kind, site, lc)
+            self._site_counts[kind] = len(sites)
+
+    def flush(self, step: int) -> None:
+        if self.diagnostic_sink is None:
+            return
+        self._collect_new_sites()
+        writer = self.observers.reaction_writer
+        collector = self.observers.summary_collector
+        # Worker jobs have finished. Use the final role of every class, even
+        # if a bare seed became an active channel during the same sweep.
+        for key, (site, lc) in self._pending.items():
+            kind = key[0]
+            seed = self._seed_only(lc)
+            if seed:
+                write_bare = getattr(writer, "write_bare_neb", None)
+                if callable(write_bare):
+                    write_bare(site, lc, kind=kind, step=step)
+            elif self._invalid(lc):
+                write = getattr(writer, f"write_invalid_{kind}", None)
+                if callable(write):
+                    write(site, lc, step=step)
+                discover = getattr(collector, f"discover_invalid_{kind}", None)
+                if callable(discover):
+                    discover(site, lc)
+            else:
+                continue
+            self._published.add((*key, seed))
+        self._pending.clear()
+
+
 class KMCOutputManager:
     """Keep optional output callbacks out of the scientific event loop."""
 
@@ -49,6 +136,11 @@ class KMCOutputManager:
         self.runtime = runtime
         self._last_checkpoint_step: int | None = None
         self._last_event_id: str | None = None
+        self.diagnostics = KMCDiagnosticQueue(system, channels, observers)
+
+    @property
+    def diagnostic_sink(self) -> DiagnosticSink | None:
+        return self.diagnostics.diagnostic_sink
 
     def persist_reactions(self, reactions: Iterable, *, step: int) -> None:
         writer = self.observers.reaction_writer
@@ -66,103 +158,6 @@ class KMCOutputManager:
             discover = getattr(collector, "discover", None)
             if callable(discover):
                 discover(reaction, valid=True)
-
-    def persist_invalid_diffusion_sites(
-        self,
-        sites: Iterable[DiffusionSite],
-        *,
-        step: int,
-    ) -> None:
-        writer = self.observers.reaction_writer
-        collector = self.observers.summary_collector
-        for site in sites:
-            for lateral_class in site.lateral_classes:
-                seed_only = bool(
-                    getattr(lateral_class, "_seed_only", False)
-                    and not getattr(lateral_class, "members", None)
-                )
-                failed_numerically = bool(
-                    getattr(lateral_class, "last_failure_reason", None)
-                )
-                composite = (
-                    getattr(lateral_class, "direct_event_status", None)
-                    == "composite"
-                )
-                if (
-                    lateral_class.stable is False
-                    or failed_numerically
-                    or composite
-                ) and not seed_only:
-                    if writer is not None:
-                        writer.write_invalid_diffusion(
-                            site,
-                            lateral_class,
-                            step=step,
-                        )
-                    discover_invalid = getattr(
-                        collector,
-                        "discover_invalid_diffusion",
-                        None,
-                    )
-                    if callable(discover_invalid):
-                        discover_invalid(site, lateral_class)
-
-    def persist_invalid_adsorption_sites(
-        self,
-        sites: Iterable[AdsorbateSite],
-        *,
-        step: int,
-    ) -> None:
-        """Persist failed occupied/unoccupied relaxations for diagnostics."""
-        writer = self.observers.reaction_writer
-        for site in sites:
-            for lateral_class in site.lateral_classes:
-                if lateral_class.stable is False:
-                    write_invalid = getattr(
-                        writer,
-                        "write_invalid_adsorption",
-                        None,
-                    )
-                    if callable(write_invalid):
-                        write_invalid(site, lateral_class, step=step)
-
-    def persist_invalid_bond_sites(
-        self,
-        sites: Iterable[BondReactionSite],
-        *,
-        step: int,
-    ) -> None:
-        """Persist failed bond endpoint/NEB calculations for diagnostics."""
-        writer = self.observers.reaction_writer
-        collector = self.observers.summary_collector
-        for site in sites:
-            for lateral_class in site.lateral_classes:
-                seed_only = bool(
-                    getattr(lateral_class, "_seed_only", False)
-                    and not getattr(lateral_class, "members", None)
-                )
-                failed_numerically = bool(
-                    getattr(lateral_class, "last_failure_reason", None)
-                )
-                composite = (
-                    getattr(lateral_class, "direct_event_status", None)
-                    == "composite"
-                )
-                if (
-                    lateral_class.stable is False
-                    or failed_numerically
-                    or composite
-                ) and not seed_only:
-                    write_invalid = getattr(writer, "write_invalid_bond", None)
-                    if callable(write_invalid):
-                        write_invalid(site, lateral_class, step=step)
-                    discover_invalid = getattr(
-                        collector,
-                        "discover_invalid_bond",
-                        None,
-                    )
-                    if callable(discover_invalid):
-                        discover_invalid(site, lateral_class)
 
     def initialise(self) -> None:
         """Materialise discovered reactions and the optional initial frame."""
@@ -182,23 +177,7 @@ class KMCOutputManager:
             ),
             step=self.runtime.start_step,
         )
-        self.persist_invalid_diffusion_sites(
-            self.channels.diffusion_sites,
-            step=self.runtime.start_step,
-        )
-        self.persist_invalid_adsorption_sites(
-            self.system.adsorbate_sites,
-            step=self.runtime.start_step,
-        )
-        self.persist_invalid_bond_sites(
-            self.channels.bond_sites,
-            step=self.runtime.start_step,
-        )
-        persist_bare_neb_calculations(
-            self.observers.reaction_writer,
-            self.channels,
-            step=self.runtime.start_step,
-        )
+        self.diagnostics.flush(self.runtime.start_step)
 
         trajectory_writer = self.observers.trajectory_writer
         if (
@@ -307,23 +286,13 @@ class KMCOutputManager:
     ) -> None:
         """Persist newly discovered states, frame, and periodic checkpoint."""
         self.persist_reactions(reactions, step=step)
-        self.persist_invalid_diffusion_sites(
-            invalid_diffusion_sites,
-            step=step,
-        )
-        self.persist_invalid_adsorption_sites(
-            self.system.adsorbate_sites,
-            step=step,
-        )
-        self.persist_invalid_bond_sites(
-            self.channels.bond_sites,
-            step=step,
-        )
-        persist_bare_neb_calculations(
-            self.observers.reaction_writer,
-            self.channels,
-            step=step,
-        )
+        # Custom recompute functions can still report diffusion sites using
+        # the old two-list interface. Native jobs submit individual classes.
+        if self.diagnostic_sink is not None:
+            for site in invalid_diffusion_sites:
+                for lc in site.lateral_classes:
+                    self.diagnostics.queue_diagnostic("diffusion", site, lc)
+        self.diagnostics.flush(step)
 
         requested_final_step = self.runtime.start_step + int(self.settings.n_steps)
         self._write_trajectory(
@@ -359,6 +328,8 @@ class KMCOutputManager:
         payload = dict(
             step=step,
             time_s=self.runtime.current_time_s,
+            time_residual_s=self.runtime.time_residual_s,
+            reaction_site_order=tuple(self.runtime.reaction_index.base),
             graph=self.system.graph,
             adsorbate_sites=self.system.adsorbate_sites,
             diffusion_sites=self.channels.diffusion_sites,
@@ -427,4 +398,4 @@ class KMCOutputManager:
             )
 
 
-__all__ = ["KMCOutputManager"]
+__all__ = ["KMCDiagnosticQueue", "KMCOutputManager"]

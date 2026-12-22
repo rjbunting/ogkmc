@@ -130,9 +130,9 @@ def test_resume_skips_fresh_structure_and_site_enumeration(tmp_path, monkeypatch
         ),
         reactants=[ReactantCfg(smiles="C", add_hydrogens=False)],
         calculator=CalculatorCfg(import_path="ase.calculators.emt.EMT"),
-        kmc=KMCCfg(n_steps=0),
+        kmc=KMCCfg(n_steps=6),
         free_energy=FreeEnergyCfg(enabled=False),
-        checkpoint=CheckpointCfg(resume_from=str(tmp_path / "checkpoint.pkl")),
+        checkpoint=CheckpointCfg(path=str(tmp_path / "checkpoint.pkl")),
     )
     save_checkpoint(
         tmp_path / "checkpoint.pkl",
@@ -179,6 +179,7 @@ def test_resume_skips_fresh_structure_and_site_enumeration(tmp_path, monkeypatch
     def fake_run(_graph, _sites, _calculator, **kwargs):
         assert _graph.graph["run_id"] == "resume-test"
         assert kwargs["initial_step"] == 4
+        assert kwargs["n_steps"] == 2
         assert kwargs["initial_time_s"] == 2.5
         assert len(kwargs["bond_sites"]) == 1
         assert kwargs["bond_sites"][0].checkpoint_marker is True

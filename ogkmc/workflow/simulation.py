@@ -40,10 +40,13 @@ from ogkmc.kmc.models import (
     KMCChannels,
     KMCObservers,
     KMCRunRequest,
+    KMCRunResult,
     KMCSettings,
     KMCSystem,
     KMCThermochemistry,
 )
+from ogkmc.kmc.outputs import KMCDiagnosticQueue
+from ogkmc.kmc.restart import final_occupancy_by_species
 from ogkmc.species.smiles import canonical_smiles
 from ogkmc.utils.telemetry import RuntimeTelemetry
 from ogkmc.workflow.models import (
@@ -80,7 +83,9 @@ def _termination(
     if status == "success":
         status = "complete"
     if requested == 0:
-        status, reason = "complete", "no_steps_requested"
+        status = "complete"
+        if reason != "target_already_reached":
+            reason = "no_steps_requested"
     elif status == "complete" and executed < requested:
         status, reason = "stopped", "run_stopped_before_requested_steps"
     elif status not in {"complete", "stopped"}:
@@ -273,6 +278,7 @@ def execute_kmc_stage(
 
     resume = resolve_kmc_resume(identity)
     settings = cfg.kmc
+    remaining = settings.remaining_steps(resume.step)
     network = context.network
     thermo = context.thermo
     channels = context.channels
@@ -332,7 +338,7 @@ def execute_kmc_stage(
             ),
             settings=KMCSettings(
                 temperature=settings.temperature_k,
-                n_steps=settings.n_steps,
+                n_steps=remaining,
                 transmission_coefficient=settings.transmission_coefficient,
                 frozen_indices=context.frozen_indices,
                 log_every=settings.log_every,
@@ -383,7 +389,23 @@ def execute_kmc_stage(
             engine_module.run_kmc_steps
             is not engine_module._RUN_KMC_STEPS_COMPAT_ADAPTER
         )
-        if uses_legacy_adapter:
+        if identity.is_resume and remaining == 0:
+            # Recovery still repairs missing diagnostics and crash tails.
+            # Avoid rebuilding rates or consuming RNG draws at a completed target.
+            sinks.summary.set_run_id(identity.run_id)
+            KMCDiagnosticQueue(
+                request.system, request.channels, request.observers,
+            ).flush(resume.step)
+            summary = KMCRunResult(
+                time_s=resume.time_s,
+                time_residual_s=resume.time_residual_s,
+                steps_executed=0,
+                history=resume.history,
+                reaction_counts=dict(resume.reaction_counts),
+                final_occupancy=final_occupancy_by_species(network.adsorbate_sites),
+                termination_reason="target_already_reached",
+            ).to_legacy_dict()
+        elif uses_legacy_adapter:
             # Compatibility-only path for integrations that explicitly
             # replace the historical entry point. Normal configured runs
             # cross the public typed ``run_kmc(request)`` boundary below.
@@ -393,7 +415,7 @@ def execute_kmc_stage(
                 context.calculator,
                 reactants=network.reactants,
                 temperature=settings.temperature_k,
-                n_steps=settings.n_steps,
+                n_steps=remaining,
                 transmission_coefficient=settings.transmission_coefficient,
                 frozen_indices=context.frozen_indices,
                 fmax=channels.adsorption.fmax,
@@ -440,6 +462,8 @@ def execute_kmc_stage(
                 checkpoint_writer=sinks.checkpoint,
                 initial_step=resume.step,
                 initial_time_s=resume.time_s,
+                initial_time_residual_s=resume.time_residual_s,
+                initial_reaction_site_order=resume.reaction_site_order,
                 initial_history=cast(list[Any], resume.history),
                 initial_reaction_counts=dict(resume.reaction_counts),
                 initial_rng_state=(
@@ -475,9 +499,14 @@ def execute_kmc_stage(
 
         termination_status, termination_reason = _termination(
             summary,
-            n_steps_requested=settings.n_steps,
+            n_steps_requested=remaining,
         )
         steps_executed = int(summary.get("steps_executed", 0) or 0)
+        step_info = {
+            "initial_step": resume.step,
+            "target_step": settings.n_steps,
+            "final_step": resume.step + steps_executed,
+        }
         simulated_time_s = float(
             summary.get("simulated_time_s", summary.get("time", resume.time_s))
             or 0.0
@@ -534,6 +563,7 @@ def execute_kmc_stage(
                 started_at=started_at,
                 finished_at=finished_at,
                 extra={
+                    **step_info,
                     "simulated_time_s": simulated_time_s,
                     "wall_time_s": wall_time_s,
                     "termination_status": termination_status,
@@ -654,6 +684,7 @@ def execute_kmc_stage(
         )
         summary.update(
             {
+                **step_info,
                 "time": simulated_time_s,
                 "simulated_time_s": simulated_time_s,
                 "wall_time_s": wall_time_s,

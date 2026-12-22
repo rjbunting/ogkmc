@@ -45,13 +45,11 @@ _MODEL_ARTIFACT_FIELDS = frozenset({
 })
 
 # These are operational controls that cannot alter the restored scientific
-# state or the sequence of random draws.  In particular, ``kmc.n_steps`` means
-# the number of *additional* events requested by a resumed invocation.
+# state or the sequence of random draws. A new target step can extend a run.
 SAFE_RESUME_CONFIG_PATHS = frozenset({
     "checkpoint.enabled",
     "checkpoint.every_n_steps",
     "checkpoint.path",
-    "checkpoint.resume_from",
     "kmc.log_every",
     "kmc.n_steps",
     "output.isaac_export_enabled",

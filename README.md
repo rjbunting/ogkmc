@@ -491,10 +491,10 @@ Important files:
 - `isaac_records.json`: optional ISAAC AI-ready scientific record bundle.
 - `checkpoint.pkl`: restart state when checkpointing is enabled.
 
-Before a fresh run starts, OGKMC checks for managed output artifacts. If any
-already exist, the run stops instead of mixing or overwriting event logs,
-manifests, summaries, checkpoints, reaction folders, or diagnostics. Choose a
-new `output.dir`, or set `checkpoint.resume_from` to continue the same run.
+OGKMC checks for an existing checkpoint before starting a configured run.
+If the checkpoint is missing and managed output artifacts already exist,
+the run stops to protect them. To start a separate run, choose a new
+`output.dir` and an unused checkpoint path.
 During execution, OGKMC also holds a filesystem lock on `output.dir` so a
 second process cannot write there concurrently.
 
@@ -699,20 +699,24 @@ the export so its relative asset URIs remain reproducible.
 
 ## Checkpoint Restart
 
-Checkpointing saves the live KMC state, including graph occupancy and discovered
-sites, reaction counts, history, and random-number-generator state:
+Rerun the same YAML to continue an interrupted simulation. OGKMC uses
+`checkpoint.path` for both loading and saving. It starts fresh if the file
+is missing and the output directory is clear.
 
 ```yaml
 checkpoint:
   enabled: true
   path: ./runs/my_run/checkpoint.pkl
   every_n_steps: 10
-  # resume_from: ./runs/my_run/checkpoint.pkl
+kmc:
+  n_steps: 10000
 ```
 
-Use checkpoints to resume a stopped simulation. Use the reaction database to
-avoid repeating expensive optimization and NEB calculations. They solve
-different problems and are useful together.
+`kmc.n_steps` is the **total target**. At step 6,000 this example runs up
+to 4,000 more events. At or above 10,000 it runs zero events. Increase the
+target to extend a completed simulation. With `enabled: true`, omitting
+`path` uses `checkpoint.pkl` inside `output.dir`. Only use trusted checkpoint
+files because loading a Python pickle can execute code.
 
 Resume into the same `output.dir`. OGKMC first verifies that the structure,
 calculator, feed, thermochemistry, and reaction-channel configuration have not
@@ -720,7 +724,7 @@ changed. It compares resolvable calculator files and directories by content
 and checks external calculator-package versions. You can resume after an
 OGKMC update when the checkpoint schema and scientific settings are
 compatible. OGKMC records the current build in new checkpoints and logs the
-build change on resume. The additional step count, logging controls, and
+build change on resume. The target step, logging controls, and
 checkpoint lifecycle settings may change.
 
 Next, OGKMC reconciles the persisted outputs. It removes an uncommitted
