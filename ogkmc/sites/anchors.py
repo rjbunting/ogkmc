@@ -118,6 +118,7 @@ from ogkmc.core.constants import (
 #: Human-readable coordination labels used in verbose / log output.
 COORD_LABELS: dict[int, str] = {1: "top", 2: "bridge", 3: "hollow"}
 ANCHOR_K_MAX_BY_ELEMENT = "_anchor_k_max_by_element"
+ANCHOR_CO_FACTOR_BY_ELEMENT = "_anchor_co_factor_by_element"
 
 
 # ---------------------------------------------------------------------------
@@ -1223,6 +1224,7 @@ def find_anchor_sites(
     G.graph.setdefault(ANCHOR_K_MAX_BY_ELEMENT, {})[element] = (
         None if k_max is None else int(k_max)
     )
+    G.graph.setdefault(ANCHOR_CO_FACTOR_BY_ELEMENT, {})[element] = float(co_factor)
 
     if verbose:
         print(f"  {'k':>3}  {'type':<10}  {'raw':>6}  {'unique':>6}")

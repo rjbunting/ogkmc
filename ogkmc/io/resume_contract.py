@@ -251,6 +251,14 @@ def scientific_config_payload(cfg: Any) -> dict[str, Any]:
                 calculator[key] = _normalise_existing_artifacts(calculator[key])
     for path in SAFE_RESUME_CONFIG_PATHS:
         _remove_path(payload, path)
+    # Older checkpoints used only the A/B hop rule. Preserve their exact
+    # scientific payload when the new enumeration option remains off.
+    bond = payload.get("bond")
+    if isinstance(bond, dict) and bond.get("include_parent_bridges") is False:
+        bond.pop("include_parent_bridges")
+    adsorption = payload.get("adsorption")
+    if isinstance(adsorption, dict) and adsorption.get("allow_shared_anchor_cliques") is False:
+        adsorption.pop("allow_shared_anchor_cliques")
     payload["_software"] = {
         "ogkmc_version": ogkmc_package.__version__,
         "ogkmc_source_sha256": _ogkmc_source_digest(),

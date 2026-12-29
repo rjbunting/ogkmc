@@ -51,6 +51,7 @@ def configured_adsorbate_site_kwargs(cfg) -> dict:
         "n_shells_anchor": settings.n_shells_anchor,
         "n_shells_pair": settings.pair_n_shells,
         "anchor_k_max": settings.anchor_k_max,
+        "allow_shared_anchor_cliques": settings.allow_shared_anchor_cliques,
         "co_factor": constants.co_bond_factor,
         "opt_factor": constants.anchor_bond_factor,
         "repulsion_weight": constants.anchor_repulsion_weight,

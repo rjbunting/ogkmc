@@ -385,12 +385,16 @@ DIFFUSION_DESCRIPTION_FMT: str = (
 #: :func:`ogkmc.sites.bond.find_bond_sites`.
 BOND_MAX_HOPS: int = 0
 
+#: Also admit disjoint fragment pairs that preserve the separate surface
+#: anchors of the combined adsorbate. Gas channels have no such anchors.
+BOND_INCLUDE_PARENT_BRIDGES: bool = False
+
 #: When ``True`` (default), :func:`ogkmc.sites.bond.find_bond_sites`
-#: keeps only **one** :class:`~ogkmc.sites.bond.BondReactionSite` per
+#: keeps one :class:`~ogkmc.sites.bond.BondReactionSite` per
 #: unordered triple of adsorption iso-classes ``(frozenset({iso_a, iso_b}),
 #: iso_c)`` — the one whose triple ego-graph has the fewest nodes + edges
-#: (most direct / geometrically closest reaction).  Mirrors
-#: :data:`DIFFUSION_PRUNE_BY_ADS_PAIR`.
+#: (a compactness heuristic). If parent bridges are enabled, select their
+#: representative independently from the other candidates for this triple.
 BOND_PRUNE_BY_TRIPLE: bool = True
 
 #: When ``True`` (default), :func:`ogkmc.sites.bond.prune_unstable_bond_sites`

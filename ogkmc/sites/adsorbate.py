@@ -38,6 +38,8 @@ Strategy
    * Subsequent anchors are placed at any *raw* anchor-node position of their
      element whose MIC distance to every already-placed anchor matches the
      intramolecular distance within ``bond_tolerance``.
+   * Optionally, seed one bonded pair of the same molecule across a single
+     surface clique, then place the other anchors on distinct cliques.
 
 4. **Surface-connectivity guard.**  The bonded cliques of every placement must
    be mutually reachable through ``type=="surface"`` edges; placements whose
@@ -104,6 +106,7 @@ from ogkmc.core.atom_metadata import (
 )
 from ogkmc.io.calculators import CalculatorConfigError, acquire_calculator, screen_independent
 from ogkmc.sites.anchors import (
+    ANCHOR_CO_FACTOR_BY_ELEMENT,
     ANCHOR_K_MAX_BY_ELEMENT,
     find_anchor_sites,
     _build_ego_graph,
@@ -525,12 +528,50 @@ def _outward_normal_at(
     return n / norm if norm > 1e-10 else np.array([0.0, 0.0, 1.0])
 
 
+def _shared_anchor_targets(G, clique, left, right, length, cell, pbc):
+    """Place a rigid bond across a shared site using the local surface geometry.
+
+    Two identical anchor targets leave the molecular axis undetermined. Use
+    the widest angular gap between projected substrate directions, treating
+    opposite directions as the same axis. At an atop site use the surrounding
+    surface neighbours. At a bridge this gives the transverse direction.
+    """
+    step = minimum_image_vectors(np.asarray([right - left]), cell, pbc)[0]
+    center = left + 0.5 * step
+    normal = _outward_normal_at(G, center, pbc)
+    ids = sorted(clique)
+    if len(ids) == 1:
+        ids = sorted(i for i in G.neighbors(ids[0]) if G.nodes[i].get("type") == "surface")
+    axis = np.eye(3)[np.argmin(abs(normal))]
+    axis -= np.dot(axis, normal) * normal
+    axis /= np.linalg.norm(axis)
+    if ids:
+        offsets = np.asarray([G.nodes[i]["position"] for i in ids]) - center
+        rays = minimum_image_vectors(offsets, cell, pbc)
+        rays -= (rays @ normal)[:, None] * normal
+        rays = rays[np.linalg.norm(rays, axis=1) > 1.e-8]
+        if len(rays):
+            u = rays[0] / np.linalg.norm(rays[0])
+            v = np.cross(normal, u)
+            angles = np.sort(np.arctan2(rays @ v, rays @ u) % np.pi)
+            gaps = np.diff(angles, append=angles[0] + np.pi)
+            # Stable tie breaking on high-symmetry facets.
+            j = np.argmax(np.round(gaps, 10))
+            angle = angles[j] + 0.5 * gaps[j]
+            axis = np.cos(angle) * u + np.sin(angle) * v
+    dz = np.clip(np.dot(step, normal), -length, length)
+    half = 0.5 * (dz * normal + np.sqrt(max(0., length**2 - dz**2)) * axis)
+    return center - half, center + half
+
+
 def _full_adsorbate_positions(
     reactant,
     bonded_indices: list[int],
     bonded_positions: np.ndarray,
     G: nx.Graph,
     pbc: np.ndarray,
+    *,
+    shared_pair: bool = False,
 ) -> np.ndarray:
     """Reconstruct Cartesian positions for every reactant atom.
 
@@ -548,7 +589,25 @@ def _full_adsorbate_positions(
             pbc,
         )
         R, t = _kabsch(react_pos[bonded_indices], bonded_positions)
-        return react_pos @ R.T + t
+        result = react_pos @ R.T + t
+        if shared_pair and len(bonded_indices) == 2 and n_atoms > 2:
+            # The two targets leave rotation about the bond free. Turn the
+            # rest of the molecule outward by a proper rotation, keeping
+            # all distances, stereochemistry and both anchor positions.
+            center = bonded_positions.mean(axis=0)
+            axis = bonded_positions[1] - bonded_positions[0]
+            norm = np.linalg.norm(axis)
+            if norm > 1.e-10:
+                axis /= norm
+                outside = _outward_normal_at(G, center, pbc)
+                rest = result.mean(axis=0) - center
+                rest -= np.dot(rest, axis) * axis
+                if np.linalg.norm(rest) > 1.e-10:
+                    angle = np.arctan2(
+                        np.dot(np.cross(rest, outside), axis), np.dot(rest, outside)
+                    )
+                    result = (result - center) @ _rotation_from_axis_angle(axis * angle).T + center
+        return result
 
     # Single bonded anchor: translate; rotate unbonded atoms outward.
     i0       = bonded_indices[0]
@@ -666,7 +725,14 @@ def _adsorbate_pose_is_outward(
             continue
         if is_slab:
             normal = slab_outward_normal(G, np.mean(rows, axis=0))
-            if float(np.dot(pos_arr[int(atom_i)], normal) - np.max(np.array(rows) @ normal)) <= margin:
+            heights = np.asarray(rows) @ normal
+            # A single atom in a corrugated hollow can sit below the ridge
+            # while remaining above the center of its bonded surface atoms.
+            # Use the same reference as _outward_height_for_clique for these
+            # hollows. Preserve the ridge clearance for molecular poses.
+            atomic_hollow = len(atom_cliques) == 1 and len(rows) >= 3
+            reference = np.mean(heights) if atomic_hollow else np.max(heights)
+            if float(np.dot(pos_arr[int(atom_i)], normal) - reference) <= margin:
                 return False
             continue
         centroid = np.asarray(rows, dtype=float).mean(axis=0)
@@ -749,6 +815,37 @@ def _anchor_subset_allowed(
         if h_counts[key] > 1:
             return False
     return True
+
+
+def _shared_anchor_patterns(graph, subsets, orbit_id):
+    """Unique assignments of one bonded pair and any other individual anchors.
+
+    Marking the pair separately is important when a molecule has several
+    inequivalent bonds within a single anchor subset. Avoid relaxing the
+    equivalent-atom filter on any pair of *separate* sites.
+    """
+    groups: dict[tuple, list[nx.Graph]] = {}
+    for subset in subsets:
+        for pair in combinations(subset, 2):
+            if not graph.has_edge(*pair):
+                continue
+            other = tuple(i for i in subset if i not in pair)
+            if not all(_anchor_subset_allowed((*other, i), orbit_id) for i in pair):
+                continue
+            key = (_canonical_subset_key(pair, orbit_id), _canonical_subset_key(other, orbit_id))
+            marked = graph.copy()
+            for i in marked:
+                marked.nodes[i]["anchor_role"] = 2 if i in pair else int(i in other)
+            bucket = groups.setdefault(key, [])
+            if any(nx.is_isomorphic(
+                marked, old,
+                node_match=lambda a, b: (
+                    a["anchor_role"] == b["anchor_role"] and physical_node_match(a, b)
+                ),
+            ) for old in bucket):
+                continue
+            bucket.append(marked)
+            yield pair, other
 
 
 def _fingerprint(g: nx.Graph) -> tuple:
@@ -990,14 +1087,15 @@ def _ensure_anchor_sites(
 ) -> None:
     """Lazily run :func:`~ogkmc.sites.anchors.find_anchor_sites` if needed."""
     cap_by_element = G.graph.get(ANCHOR_K_MAX_BY_ELEMENT, {})
-    needs_enumeration = element not in G.graph.get("anchor_sites", {})
-    if not needs_enumeration:
-        if element in cap_by_element:
-            needs_enumeration = cap_by_element[element] != anchor_k_max
-        else:
-            # Anchors restored from an older graph have no cap provenance.
-            needs_enumeration = True
-    if needs_enumeration:
+    factor_by_element = G.graph.get(ANCHOR_CO_FACTOR_BY_ELEMENT, {})
+    # Both the clique size cap and the co-bond distance determine which
+    # placements exist. Older graphs may be missing either setting.
+    if (
+        element not in G.graph.get("anchor_sites", {})
+        or element not in cap_by_element
+        or cap_by_element[element] != anchor_k_max
+        or factor_by_element.get(element) != co_factor
+    ):
         find_anchor_sites(
             G, element,
             co_factor=co_factor,
@@ -1171,12 +1269,16 @@ def rebuild_adsorbate_reverse_indexes(G: nx.Graph) -> None:
                     clq = G.nodes[nid].get("clique")  # already a frozenset
                     if clq is None:
                         continue
+                    first_contact = clq not in cliques
                     cliques.append(clq)
-                    clique_to_members.setdefault(clq, []).append((ms, m_idx))
+                    if first_contact:
+                        clique_to_members.setdefault(clq, []).append((ms, m_idx))
                     occupied_by_clique.setdefault(clq, set())
                     if G.nodes[nid].get("occupied", False):
                         member_occupied = True
                         occupied_by_clique[clq].add(nid)
+                    if not first_contact:
+                        continue
                     for surf_id in clq:
                         surface_node_to_members.setdefault(
                             int(surf_id), [],
@@ -1216,8 +1318,18 @@ def _member_positions(
         bonded_pos.append(p)
     if not bonded:
         return None
+    shared = False
+    for i, j in combinations(range(len(bonded)), 2):
+        a, b = bonded[i], bonded[j]
+        if atom_cliques[a] == atom_cliques[b]:
+            shared = True
+            bonded_pos[i], bonded_pos[j] = _shared_anchor_targets(
+                G, atom_cliques[a], bonded_pos[i], bonded_pos[j], reactant.atoms.get_distance(a, b),
+                np.asarray(G.graph.get("cell", np.eye(3))), pbc,
+            )
+            break
     return _full_adsorbate_positions(
-        reactant, bonded, np.array(bonded_pos, dtype=float), G, pbc
+        reactant, bonded, np.array(bonded_pos, dtype=float), G, pbc, shared_pair=shared
     )
 
 
@@ -2943,6 +3055,7 @@ def find_adsorbate_sites(
     n_restarts: int = N_RESTARTS,
     nn_distance: float = NN_DISTANCE,
     include_partial: bool = True,
+    allow_shared_anchor_cliques: bool = False,
     require_anchors: bool = True,
     auto_grow_shells: bool = True,
     max_shell_retries: int = 3,
@@ -3012,6 +3125,10 @@ def find_adsorbate_sites(
         Typical surface nearest-neighbour distance (Å) used to choose
         *n_shells_anchor* when it is ``None``.  Default
         :data:`~ogkmc.core.constants.NN_DISTANCE`.
+    allow_shared_anchor_cliques : bool
+        Add placements with one directly bonded pair of eligible atoms in
+        the same molecule coordinating the same surface clique. Other anchors
+        use distinct cliques. This never permits two molecules on one site.
     include_partial : bool
         Enumerate all non-empty anchor subsets (including singletons).
         Set to ``False`` to try only the full-anchor subset.  Default True.
@@ -3151,6 +3268,10 @@ def find_adsorbate_sites(
     canonical_subsets = _inequivalent_anchor_subsets(
         reactant.graph, all_subsets, orbit_id,
     )
+    shared_patterns = (
+        list(_shared_anchor_patterns(reactant.graph, all_subsets, orbit_id))
+        if allow_shared_anchor_cliques else []
+    )
 
     # The enumeration pass builds candidate placements at the selected depth.
     def _run_pass(depth: int) -> list[AdsorbateSite]:
@@ -3214,7 +3335,8 @@ def find_adsorbate_sites(
                 [assigned_pos[i] for i in bonded], dtype=float
             )
             positions = _full_adsorbate_positions(
-                reactant, bonded, bonded_positions, G, pbc
+                reactant, bonded, bonded_positions, G, pbc,
+                shared_pair=len(set(assigned_clique.values())) < len(bonded),
             )
 
             # Build the local ego graph with a breadth-first search from the
@@ -3281,7 +3403,8 @@ def find_adsorbate_sites(
                 candidate_iter = (candidates[i] for i in candidate_indices)
 
             for clique, pos in candidate_iter:
-                # No two adsorbate atoms may share the same surface clique.
+                # Any shared pair is seeded together before this recursion.
+                # All remaining atoms need their own cliques.
                 if any(clique == c for c in assigned_clique.values()):
                     continue
 
@@ -3323,6 +3446,20 @@ def find_adsorbate_sites(
                 assigned_pos    = {first: pos}
                 assigned_clique = {first: clique}
                 _recurse(bonded, 1, assigned_pos, assigned_clique)
+
+        # Preserve existing classes and their ordering. The two targets
+        # must both exist, even when the anchor elements are different.
+        if shared_patterns:
+            lookup = {el: dict(poses) for el, poses in raw_by_elem.items()}
+            for (i, j), other in shared_patterns:
+                for clique, left in raw_by_elem.get(elements[i], []):
+                    right = lookup[elements[j]].get(clique)
+                    if right is None:
+                        continue
+                    a, b = _shared_anchor_targets(
+                        G, clique, left, right, D[i, j], cell, pbc
+                    )
+                    _recurse([i, j, *other], 2, {i: a, j: b}, {i: clique, j: clique})
 
         if verbose and rejected_disconnected:
             print(

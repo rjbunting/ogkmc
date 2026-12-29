@@ -55,6 +55,39 @@ def _site(nodes, clique):
 
 
 @pytest.mark.parametrize("family", ["adsorption", "diffusion", "bond"])
+def test_explicit_lateral_reset_forgets_previous_stability(family):
+    graph = _graph()
+    a, b, c = _site([10], 0), _site([11], 1), _site([20, 21], 0)
+    if family == "adsorption":
+        site = a
+        classify = adsorption.check_adsorbate_site_lateral
+    elif family == "diffusion":
+        site = SimpleNamespace(
+            iso_class=0, member_node_ids=[([10], [11])],
+            members=[(a, 0, b, 0)], lateral_classes=[],
+        )
+        classify = diffusion.check_diffusion_site_lateral
+    else:
+        site = SimpleNamespace(
+            iso_class=0, member_node_ids=[([10], [11], [20, 21])],
+            members=[(a, 0, b, 0, c, 0)], lateral_classes=[],
+            template=SimpleNamespace(is_symmetric=True),
+        )
+        classify = bond.check_bond_site_lateral
+
+    old = classify(graph, site, 0, n_shells=0)
+    old.stable = True
+    assert classify(graph, site, 0, n_shells=0) is old
+    site.lateral_classes.clear()
+    new = classify(graph, site, 0, n_shells=0)
+    assert new is not old
+    assert new.stable is None
+    assert new.lateral_class == 0
+    assert len(site.lateral_classes) == 1 and site.lateral_classes[0] is new
+    assert classify(graph, site, 0, n_shells=0) is new
+
+
+@pytest.mark.parametrize("family", ["adsorption", "diffusion", "bond"])
 @pytest.mark.parametrize("lateral_interactions", [False, True])
 @pytest.mark.parametrize("lateral_shells", [0, 1, 2])
 @pytest.mark.parametrize("thermo_enabled", [False, True])

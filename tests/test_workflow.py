@@ -85,6 +85,7 @@ def test_channel_runtime_propagates_anchor_clique_cap(
     cfg = RunConfig(
         adsorption=AdsorptionCfg(
             anchor_k_max=configured_cap,
+            allow_shared_anchor_cliques=True,
             prune_fmax=0.021,
             prune_max_steps=111,
             endpoint_fmax=0.032,
@@ -94,6 +95,7 @@ def test_channel_runtime_propagates_anchor_clique_cap(
             enabled=True,
             prune_fmax=0.043,
             prune_max_steps=333,
+            include_parent_bridges=True,
             gas_precursor_relax=False,
             gas_precursor_distance=2.2,
         ),
@@ -108,6 +110,8 @@ def test_channel_runtime_propagates_anchor_clique_cap(
     assert runtime.bond.gas_precursor_distance == pytest.approx(2.2)
     assert runtime.bond_growth is not None
     assert runtime.bond_growth.anchor_k_max == expected_cap
+    assert runtime.bond_growth.to_kwargs()["allow_shared_anchor_cliques"] is True
+    assert runtime.bond_growth.to_kwargs()["bond_include_parent_bridges"] is True
     assert runtime.bond_growth.adsorption_prune_fmax == pytest.approx(0.021)
     assert runtime.bond_growth.adsorption_prune_max_steps == 111
     assert runtime.bond_growth.bond_prune_fmax == pytest.approx(0.043)
@@ -304,15 +308,17 @@ def test_network_builder_keeps_stability_before_triple_pruning(
     def find_bond_sites(*_args, **kwargs):
         calls.append("enumerate")
         assert kwargs["prune_by_triple"] is False
+        assert kwargs["include_parent_bridges"] is True
         return [first, second]
 
     def prune_unstable(*_args, **_kwargs):
         calls.append("stability")
         return [second]
 
-    def prune_triple(candidate_sites, **_kwargs):
+    def prune_triple(candidate_sites, **kwargs):
         calls.append("triple")
         assert candidate_sites == [second]
+        assert kwargs["include_parent_bridges"] is True
         return candidate_sites
 
     def rebuild(*_args):
@@ -353,6 +359,7 @@ def test_network_builder_keeps_stability_before_triple_pruning(
             enabled=True,
             prune_with_calculator=True,
             prune_by_triple=True,
+            include_parent_bridges=True,
         ),
     )
     network = _builder(
@@ -392,9 +399,15 @@ def test_initial_network_excludes_gas_unstable_leaves(tmp_path, monkeypatch):
         enumerated.extend(templates)
         return []
     monkeypatch.setattr("ogkmc.species.reactant.build_reactant", build)
-    monkeypatch.setattr("ogkmc.sites.adsorbate.find_adsorbate_sites", lambda *_a, **_k: [])
+    def leaf_sites(*args, **kwargs):
+        assert kwargs["allow_shared_anchor_cliques"] is True
+        return []
+    monkeypatch.setattr("ogkmc.sites.adsorbate.find_adsorbate_sites", leaf_sites)
     monkeypatch.setattr("ogkmc.sites.bond.find_bond_sites", enumerate_sites)
-    cfg = RunConfig(bond=BondCfg(enabled=True))
+    cfg = RunConfig(
+        bond=BondCfg(enabled=True),
+        adsorption=AdsorptionCfg(allow_shared_anchor_cliques=True),
+    )
     network = _builder(
         cfg, tmp_path, graph, template_builder=lambda *_a: [invalid, valid],
     ).prepare(reactants, [])

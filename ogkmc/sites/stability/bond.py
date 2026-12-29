@@ -416,7 +416,8 @@ def check_bond_site_lateral(
     fkey = _bond_lateral_fingerprint(ego)
 
     fp_index: dict | None = getattr(brs, "_lateral_fp_index", None)
-    if fp_index is None:
+    # An explicit lateral_classes.clear() also invalidates the lookup index.
+    if fp_index is None or not brs.lateral_classes:
         fp_index = {}
         brs._lateral_fp_index = fp_index
 
@@ -3365,7 +3366,7 @@ def check_bond_site_stability(
         refinement_initial: Atoms,
         refinement_final: Atoms,
         metadata: dict[str, Any],
-    ) -> None:
+    ) -> bool:
         lc.direct_event_network_signature = intermediate_pruning_network_signature(
             G,
             "bond",
@@ -3390,6 +3391,7 @@ def check_bond_site_stability(
             metadata,
             certificate,
         )
+        return certificate is None
 
     neb_result = run_neb(
         atoms_ab_opt,

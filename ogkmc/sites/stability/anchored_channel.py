@@ -33,11 +33,11 @@ def solve_channel(
     downhill_optimizer="fire",
     bond_precon=False,
 ):
-    """Search under the caller's lease and return only a direct, verified path.
+    """Return the highest segment selected by the anchored search.
 
-    A local maximum on a reanchored segment has a different reference pair.
-    Send its parent to the registered-intermediate classifier. An unclassified
-    shortened path also stays out of the original channel's rate index.
+    For a shortened path, the channel must classify every new bracket against
+    the network. A registered replacement raises a composite veto. Otherwise
+    keep the peak on the original energy reference and report its local bounds.
     """
     preset = BandSettings.efficient(start_climbing=start_climbing, reuse_curvature=True)
     settings = replace(
@@ -66,6 +66,8 @@ def solve_channel(
     minima = {}
     checks: list[dict[str, Any]] = []
     splits = 0
+    classified = 0
+    bracket = None
     nsteps = 0
     parent = None
 
@@ -92,7 +94,7 @@ def solve_channel(
             minimum_callback(segment.path[idx], minima[key, idx], segment.path, dict(row))
 
     def record(row):
-        nonlocal nsteps, splits
+        nonlocal nsteps, splits, classified, bracket
         if verbose and "continuation" in row:
             print(
                 f"  [anchored] {purpose} {row['label']} continuing with {row['optimizer']} "
@@ -119,41 +121,48 @@ def solve_channel(
         a = parent.path[0] if left == 0 else minima[label, left]
         b = parent.path[-1] if right == len(parent.path) - 1 else minima[label, right]
         if refinement_callback is not None:
-            refinement_callback(
-                copy_atoms_with_results(a),
-                copy_atoms_with_results(b),
-                dict(
-                    performed=True,
-                    policy="anchored",
-                    refinement_index=splits,
-                    max_refinements=max_refinements,
-                    trigger=row.get("anchor_source", "valley"),
-                    source_stage="climb" if parent.climb else "ordinary",
-                    peak_image_index=row["peak"],
-                    left_state_image_index=left,
-                    right_state_image_index=right,
-                    stalled_profile_energies_ev=parent.energies.tolist(),
-                    refinement_initial_energy_ev=float(a.get_potential_energy()),
-                    refinement_final_energy_ev=float(b.get_potential_energy()),
-                    other_segments_refined=False,
-                ),
+            metadata = dict(
+                performed=True,
+                policy="anchored",
+                refinement_index=splits,
+                max_refinements=max_refinements,
+                trigger=row.get("anchor_source", "valley"),
+                source_stage="climb" if parent.climb else "ordinary",
+                peak_image_index=row["peak"],
+                left_state_image_index=left,
+                right_state_image_index=right,
+                stalled_profile_energies_ev=parent.energies.tolist(),
+                refinement_initial_energy_ev=float(a.get_potential_energy()),
+                refinement_final_energy_ev=float(b.get_potential_energy()),
+                other_segments_refined=False,
             )
+            keep = refinement_callback(
+                copy_atoms_with_results(a), copy_atoms_with_results(b), dict(metadata)
+            )
+            if keep is True:
+                classified += 1
+                bracket = (
+                    copy_atoms_with_results(a), copy_atoms_with_results(b), metadata, nsteps
+                )
 
     [leaf] = run_anchored_neb(
         images, calculator, settings, record=record, save=save, save_minimum=save_minimum
     )
     if leaf.status != "converged" or not leaf.climb or leaf.fmax > fmax:
         raise error(f"Anchored {purpose}: {leaf.status}, fmax={leaf.fmax:.6g}")
-    if (
-        (splits and not (splits == 1 and leaf.original_pair_rechecked))
-        or _norm(_delta(start, leaf.path[0])) > 1e-7
-        or _norm(_delta(end, leaf.path[-1])) > 1e-7
-    ):
+    if leaf.original_pair_rechecked and splits == 1:
+        # A successful retry used the original endpoints, not the proposed split.
+        bracket = None
+    elif splits and (classified != splits or leaf.original_pair_rechecked):
+        raise error("Anchored search found a different pair of minima without a network decision.")
+    if bracket is not None:
+        start, end, meta, at_step = bracket
+    if _norm(_delta(start, leaf.path[0])) > 1e-7 or _norm(_delta(end, leaf.path[-1])) > 1e-7:
         raise error(
             "Anchored search found a different pair of minima. Local barrier withheld from the original KMC channel."
         )
     energies = leaf.energies.tolist()
-    return NEBRunResult(
+    result = NEBRunResult(
         atoms_ts=copy_atoms_with_results(leaf.path[leaf.peak]),
         energy_ts=energies[leaf.peak],
         transition_index=leaf.peak,
@@ -165,4 +174,24 @@ def solve_channel(
         minimum_checks=checks,
         minimum_check_count=len(checks),
         minimum_candidate_limit_reached=len(checks) >= settings.max_checks,
+    )
+    if bracket is None:
+        return result
+    return replace(
+        result,
+        intermediate_refinement_performed=True,
+        intermediate_refinement_count=splits,
+        intermediate_max_refinements=max_refinements,
+        intermediate_stagnation_steps=stagnation_steps,
+        intermediate_trigger=meta["trigger"],
+        intermediate_source_stage=meta["source_stage"],
+        intermediate_peak_index=meta["peak_image_index"],
+        intermediate_left_index=meta["left_state_image_index"],
+        intermediate_right_index=meta["right_state_image_index"],
+        intermediate_stalled_steps=at_step,
+        intermediate_profile_energies=meta["stalled_profile_energies_ev"],
+        refinement_initial_atoms=start,
+        refinement_final_atoms=end,
+        refinement_initial_energy=meta["refinement_initial_energy_ev"],
+        refinement_final_energy=meta["refinement_final_energy_ev"],
     )

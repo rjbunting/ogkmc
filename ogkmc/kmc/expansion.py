@@ -102,6 +102,7 @@ from ogkmc.species.smiles import (
 )
 from ogkmc.core.constants import (
     BOND_TOLERANCE,
+    BOND_INCLUDE_PARENT_BRIDGES,
     BOND_MAX_HOPS,
     BOND_PAIR_N_SHELLS,
     BOND_PRUNE_BY_TRIPLE,
@@ -510,6 +511,7 @@ def _ensure_species_known(
     optimizer: str,
     optimizer_kwargs: dict[str, Any] | None,
     anchor_k_max: int | None,
+    allow_shared_anchor_cliques: bool,
     adsorbate_bond_tolerance: float,
     adsorbate_n_shells_anchor: int | None,
     adsorbate_n_shells_pair: int,
@@ -612,6 +614,7 @@ def _ensure_species_known(
             n_shells_anchor=adsorbate_n_shells_anchor,
             n_shells_pair=adsorbate_n_shells_pair,
             anchor_k_max=anchor_k_max,
+            allow_shared_anchor_cliques=allow_shared_anchor_cliques,
             co_factor=co_bond_factor,
             opt_factor=anchor_bond_factor,
             repulsion_weight=anchor_repulsion_weight,
@@ -797,6 +800,7 @@ def expand_bond_sites_for_new_species(
     calculator,
     frozen_indices: list[int] | None = None,
     bond_max_hops: int = BOND_MAX_HOPS,
+    bond_include_parent_bridges: bool = BOND_INCLUDE_PARENT_BRIDGES,
     nl_mult: float = NL_MULT_DEFAULT,
     random_seed: int = RANDOM_SEED,
     adsorption_prune_fmax: float = PRUNE_FMAX,
@@ -808,6 +812,7 @@ def expand_bond_sites_for_new_species(
     optimizer: str = DEFAULT_OPTIMIZER,
     optimizer_kwargs: dict[str, Any] | None = None,
     anchor_k_max: int | None = None,
+    allow_shared_anchor_cliques: bool = False,
     adsorbate_bond_tolerance: float = BOND_TOLERANCE,
     adsorbate_n_shells_anchor: int | None = None,
     adsorbate_n_shells_pair: int = N_SHELLS_DEFAULT,
@@ -885,11 +890,11 @@ def expand_bond_sites_for_new_species(
         and :func:`ogkmc.sites.adsorbate.find_adsorbate_sites`.
     frozen_indices, nl_mult, adsorption_prune_fmax,
     adsorption_prune_max_steps, bond_prune_fmax, bond_prune_max_steps,
-    reactant_fmax, reactant_max_steps, anchor_k_max,
+    reactant_fmax, reactant_max_steps, anchor_k_max, allow_shared_anchor_cliques,
     add_hydrogens
         Forwarded to the per-species reactant, adsorption-site enumeration,
         and bond-site pruning stages as applicable.
-    bond_max_hops
+    bond_max_hops, bond_include_parent_bridges
         Forwarded to :func:`find_bond_sites`.
     bond_types, include_ring_bonds
         Forwarded to :func:`derive_dissociation_templates`.
@@ -933,6 +938,7 @@ def expand_bond_sites_for_new_species(
             optimizer=optimizer,
             optimizer_kwargs=optimizer_kwargs,
             anchor_k_max=anchor_k_max,
+            allow_shared_anchor_cliques=allow_shared_anchor_cliques,
             adsorbate_bond_tolerance=adsorbate_bond_tolerance,
             adsorbate_n_shells_anchor=adsorbate_n_shells_anchor,
             adsorbate_n_shells_pair=adsorbate_n_shells_pair,
@@ -1127,6 +1133,7 @@ def expand_bond_sites_for_new_species(
             candidate_sites = find_bond_sites(
                 G, cumulative_sites, new_tpls,
                 max_hops            = bond_max_hops,
+                include_parent_bridges = bond_include_parent_bridges,
                 deduplicate_iso     = deduplicate_iso,
                 n_shells_pair       = bond_pair_n_shells,
                 # Match the config pipeline: never run the ego-size triple
@@ -1167,6 +1174,7 @@ def expand_bond_sites_for_new_species(
                 ) else ""
                 candidate_sites = _prune_one_per_adsorption_triple(
                     candidate_sites,
+                    include_parent_bridges=bond_include_parent_bridges,
                     verbose=verbose,
                     prefix=prefix,
                 )

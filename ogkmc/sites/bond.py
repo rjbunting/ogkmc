@@ -20,6 +20,11 @@ satisfying two locality constraints (default ``max_hops = 0``):
    (A ∪ B) through the surface graph (default: share at least one surface
    atom with A∪B).
 
+With ``include_parent_bridges=True``, an adsorbed C may also connect two
+disjoint placements directly. Each fragment must retain at least one whole
+anchor of C and together they must retain every anchor. This extra search
+does not apply to a gas-phase C.
+
 This module follows the same separation of concerns as
 :mod:`ogkmc.sites.adsorbate` / :mod:`ogkmc.sites.stability.adsorption`
 and :mod:`ogkmc.sites.diffusion` / :mod:`ogkmc.sites.stability.diffusion`:
@@ -46,10 +51,8 @@ Templates are derived from :mod:`ogkmc.species.bond_chemistry`:
 * :func:`derive_bond_templates`          — convenience wrapper that calls
   both of the above and concatenates / deduplicates the results.
 
-The enumerator only emits bond-reaction sites for templates whose three
-SMILES *all* have at least one materialised :class:`AdsorbateSite` on the
-graph, so the caller is free to derive the broadest possible template set
-and let the geometry filter it.
+The fragments need materialised placements. If C has none and a gas
+reactant is available, gas-product mode uses the A/B distance rule alone.
 
 Storage on the graph
 --------------------
@@ -98,6 +101,7 @@ from ogkmc.species.smiles import (
     canonical_atom_inventory_smiles, canonical_smiles, SmilesError,
 )
 from ogkmc.core.constants import (
+    BOND_INCLUDE_PARENT_BRIDGES,
     BOND_MAX_HOPS,
     BOND_PAIR_N_SHELLS,
     BOND_PRUNE_BY_TRIPLE,
@@ -315,6 +319,9 @@ class BondReactionLateral:
     if TYPE_CHECKING:
         _fingerprint : tuple = field(init=False, repr=False, compare=False)
         _rate_cache : dict = field(init=False, repr=False, compare=False)
+        _warm_start_neb_path: list[Any] = field(init=False, repr=False, compare=False)
+        _warm_start_neb_energies: list[float] = field(init=False, repr=False, compare=False)
+        _warm_start_member_index: int | None = field(init=False, repr=False, compare=False)
 
 
 @dataclass
@@ -396,7 +403,8 @@ def rebuild_bond_reverse_indexes(
         for m_idx, (cliques_a, cliques_b, cliques_c) in enumerate(
             brs._member_cliques
         ):
-            for clq in (*cliques_a, *cliques_b, *cliques_c):
+            # Two bonded anchors may name the same clique in a single placement.
+            for clq in dict.fromkeys((*cliques_a, *cliques_b, *cliques_c)):
                 bond_clique_to_members.setdefault(clq, []).append((brs, m_idx))
                 for surf_id in clq:
                     bond_surface_to_members.setdefault(
@@ -891,6 +899,7 @@ class _NearbyPlacementLookup:
             self._join_cache[cache_key] = tuple()
             return tuple()
 
+        shell: frozenset[int] | None
         if hops == 0:
             shell = seed
         else:
@@ -1080,14 +1089,16 @@ def _build_triple_ego_blueprint(
             endpoint_default=True,
         )
 
+    def edge_key(i: int, j: int) -> tuple[int, int]:
+        return (i, j) if i <= j else (j, i)
+
     edges: set[tuple[int, int]] = set()
     # These are the edges copied by ``G.subgraph(base_nodes).copy()``.
     for node_id in base_nodes:
         for neighbour in G.neighbors(node_id):
             if neighbour not in base_nodes:
                 continue
-            edge = tuple(sorted((int(node_id), int(neighbour))))
-            edges.add(edge)
+            edges.add(edge_key(int(node_id), int(neighbour)))
 
     # Endpoint nodes are added after the base subgraph. Copy actual molecular
     # bonds; siblings records placement membership, not bond connectivity.
@@ -1101,13 +1112,13 @@ def _build_triple_ego_blueprint(
             for sibling in G.neighbors(node_id):
                 sibling = int(sibling)
                 if sibling in endpoint_ids and sibling in current_nodes:
-                    edges.add(tuple(sorted((int(node_id), sibling))))
+                    edges.add(edge_key(int(node_id), sibling))
             clique = data.get("clique")
             if clique is not None:
                 for surface_id in clique:
                     surface_id = int(surface_id)
                     if surface_id in current_nodes:
-                        edges.add(tuple(sorted((int(node_id), surface_id))))
+                        edges.add(edge_key(int(node_id), surface_id))
 
     return _TripleEgoBlueprint(
         nodes=tuple(sorted(labels.items())),
@@ -1318,9 +1329,70 @@ def _triple_fingerprint(g: nx.Graph) -> tuple:
     )
 
 
+def _is_parent_bridge(
+    cliques_a: tuple[frozenset, ...],
+    cliques_b: tuple[frozenset, ...],
+    cliques_c: tuple[frozenset, ...],
+) -> bool:
+    """Can two disjoint placements inherit all the surface anchors of C?
+
+    Keep per-atom anchor sets intact. Checking only the union would also
+    admit splits that cut through both bridges of a two-bridge molecule.
+    This tests geometry only. Atom mapping and path validation still follow.
+    """
+    if len(cliques_c) < 2 or any(
+        not a.isdisjoint(b) for a in cliques_a for b in cliques_b
+    ):
+        return False
+    via_a = via_b = False
+    for anchor in cliques_c:
+        if not anchor:
+            continue
+        if any(anchor <= a for a in cliques_a):
+            via_a = True
+        elif any(anchor <= b for b in cliques_b):
+            via_b = True
+        else:
+            return False
+    return via_a and via_b
+
+
+def _parent_bridge_triples(
+    template: BondReactionTemplate,
+    records_a: list[_PlacementRecord],
+    records_b: list[_PlacementRecord],
+    records_c: list[_PlacementRecord],
+    nearby: _NearbyPlacementLookup,
+    max_hops: int,
+) -> Iterable[tuple[_PlacementRecord, _PlacementRecord, _PlacementRecord]]:
+    """Join A and B locally through C, skipping triples already emitted."""
+    for c in records_c:
+        if len(c.cliques) < 2:
+            continue
+        # Both legs require direct contact even if the ordinary A/B cutoff
+        # is larger. Each index is unique even for multi-atom overlap.
+        b_indexes = nearby.get(template.smiles_b, c.clique_union, 0)
+        for ia in nearby.get(template.smiles_a, c.clique_union, 0):
+            a = records_a[ia]
+            if not any(x <= y for x in c.cliques for y in a.cliques):
+                continue
+            # If B is already in A's shell, the ordinary join must also
+            # have visited this C because C touches A. Avoid double rates.
+            direct = nearby.get(template.smiles_b, a.clique_union, max_hops)
+            for ib in b_indexes:
+                if ib in direct:
+                    continue
+                b = records_b[ib]
+                if template.is_symmetric and a.key >= b.key:
+                    continue
+                if _is_parent_bridge(a.cliques, b.cliques, c.cliques):
+                    yield a, b, c
+
+
 def _prune_one_per_adsorption_triple(
     bond_sites: list[BondReactionSite],
     *,
+    include_parent_bridges: bool = BOND_INCLUDE_PARENT_BRIDGES,
     verbose: bool = False,
     prefix: str = "",
 ) -> list[BondReactionSite]:
@@ -1328,7 +1400,9 @@ def _prune_one_per_adsorption_triple(
 
     For every species-aware adsorption triple that appears in *bond_sites*,
     retain only the iso-class whose ``ego_graph`` has the fewest
-    ``nodes + edges`` (most direct / closest reaction).
+    ``nodes + edges``. When requested, keep the contact-preserving splits
+    into disjoint sites in a separate group. Otherwise the same compactness
+    heuristic can immediately remove the added route.
     Mirrors :func:`ogkmc.sites.diffusion._prune_one_per_adsorption_pair`.
     """
     groups: dict[tuple, list[BondReactionSite]] = {}
@@ -1338,6 +1412,7 @@ def _prune_one_per_adsorption_triple(
         sa, _, sb, _, sc, _ = brs.members[0]
         a_key = (_canon_smiles(sa.reactant), int(sa.iso_class))
         b_key = (_canon_smiles(sb.reactant), int(sb.iso_class))
+        c_key: tuple[str, str, int] | tuple[str, int]
         if getattr(brs, "gas_product", False) or sc is None:
             c_key = ("gas", brs.template.smiles_c, -1)
         else:
@@ -1353,7 +1428,13 @@ def _prune_one_per_adsorption_triple(
             brs.template.smiles_c,
             brs.template.bond_type,
         )
-        key = (template_key, ab_key, c_key)
+        bridged = bool(
+            include_parent_bridges and sc is not None and brs._member_cliques
+            and _is_parent_bridge(*brs._member_cliques[0])
+        )
+        key: tuple = (template_key, ab_key, c_key)
+        if bridged:
+            key = (*key, "parent_bridge")
         groups.setdefault(key, []).append(brs)
 
     def _ego_size(brs: BondReactionSite) -> int:
@@ -1388,6 +1469,7 @@ def find_bond_sites(
     templates: Iterable[BondReactionTemplate],
     *,
     max_hops: int = BOND_MAX_HOPS,
+    include_parent_bridges: bool = BOND_INCLUDE_PARENT_BRIDGES,
     deduplicate_iso: bool = True,
     n_shells_pair: int = BOND_PAIR_N_SHELLS,
     prune_by_triple: bool = BOND_PRUNE_BY_TRIPLE,
@@ -1401,15 +1483,14 @@ def find_bond_sites(
     For each :class:`BondReactionTemplate` ``(A, B, C)``:
 
     1. Group all materialised :class:`AdsorbateSite`'s by canonical SMILES.
-    2. Skip the template if any of A / B / C has no materialised site.
+    2. Require A and B placements and either surface C or an allowed gas C.
     3. For every pair of placements ``(p_A, p_B)`` whose bonded cliques are
        within ``max_hops`` surface-graph hops of each other …
     4. … and for every C placement ``p_C`` whose bonded clique is within
        ``max_hops`` of ``clique(p_A) ∪ clique(p_B)``, emit a triple.
-    5. Triples are bucketed into :class:`BondReactionSite` iso-classes by
-       the unordered tuple of adsorption iso-classes
-       ``({iso_a, iso_b}, iso_c)`` (when ``deduplicate_iso=True``) or kept
-       one-per-triple otherwise.
+    5. Optionally join disjoint A and B placements through C's anchors.
+    6. Group isomorphic labelled neighbourhoods before optional selection
+       by adsorption class triple.
 
     Symmetric templates (``smiles_a == smiles_b``) only generate each
     ``(p_A, p_B)`` pair once via ``key(p_A) < key(p_B)``.
@@ -1428,9 +1509,13 @@ def find_bond_sites(
     max_hops : int
         Maximum surface-graph hop distance (default
         :data:`ogkmc.core.constants.BOND_MAX_HOPS`).
+    include_parent_bridges : bool
+        Also allow disjoint A and B to retain the distinct surface anchors
+        of C. Each nonempty C anchor clique must be contained in one A or B
+        atom's clique, and each fragment must inherit at least one. When
+        pruning, choose a representative of this family separately.
     deduplicate_iso : bool
-        Group triples sharing the same ``({iso_a, iso_b}, iso_c)`` into
-        one :class:`BondReactionSite`.
+        Group isomorphic triples into one :class:`BondReactionSite`.
     verbose : bool
         Print one summary line per template.
 
@@ -1705,6 +1790,18 @@ def find_bond_sites(
                 ).append(created)
             return created
 
+        def _add_surface_triple(
+            a: _PlacementRecord,
+            b: _PlacementRecord,
+            c: _PlacementRecord,
+        ) -> None:
+            brs = _classify_triple(a, b, c)
+            brs.members.append((
+                a.site, a.member_index, b.site, b.member_index, c.site, c.member_index,
+            ))
+            brs.member_node_ids.append((list(a.node_ids), list(b.node_ids), list(c.node_ids)))
+            brs._member_cliques.append((a.cliques, b.cliques, c.cliques))
+
         for record_a in records_a:
             for index_b in nearby_lookup.get(
                 tpl.smiles_b,
@@ -1762,27 +1859,15 @@ def find_bond_sites(
                         continue
                     n_kept += 1
 
-                    brs = _classify_triple(
-                        record_a, record_b, record_c,
-                    )
-                    brs.members.append((
-                        record_a.site,
-                        record_a.member_index,
-                        record_b.site,
-                        record_b.member_index,
-                        record_c.site,
-                        record_c.member_index,
-                    ))
-                    brs.member_node_ids.append((
-                        list(record_a.node_ids),
-                        list(record_b.node_ids),
-                        list(record_c.node_ids),
-                    ))
-                    brs._member_cliques.append((
-                        record_a.cliques,
-                        record_b.cliques,
-                        record_c.cliques,
-                    ))
+                    _add_surface_triple(record_a, record_b, record_c)
+
+        n_bridged = 0
+        if include_parent_bridges and records_c:
+            for a, b, c in _parent_bridge_triples(
+                tpl, records_a, records_b, records_c, nearby_lookup, int(max_hops),
+            ):
+                _add_surface_triple(a, b, c)
+                n_bridged += 1
 
         if verbose:
             n_iso = len(out) - template_out_start
@@ -1791,13 +1876,14 @@ def find_bond_sites(
                 f"⇌{tpl.smiles_c!r} ({tpl.source}): "
                 f"{n_iso} iso-class(es), {n_kept} triple(s) kept "
                 f"from {n_considered} pair(s) considered"
+                + (f" plus {n_bridged} via parent anchors" if n_bridged else "")
             )
 
     # If requested, keep one bond-reaction site for each adsorption triple.
     if prune_by_triple and out:
         before = len(out)
         out = _prune_one_per_adsorption_triple(
-            out, verbose=verbose, prefix="",
+            out, include_parent_bridges=include_parent_bridges, verbose=verbose, prefix="",
         )
         if verbose and len(out) != before:
             print(
@@ -2147,7 +2233,7 @@ def prune_unstable_bond_sites(
                 )
                 forces = atoms_opt.get_forces()
                 if frozen_indices:
-                    free_mask = np.ones(len(atoms_opt), dtype=bool)
+                    free_mask: np.ndarray = np.ones(len(atoms_opt), dtype=bool)
                     free_mask[list(frozen_indices)] = False
                     max_force = float(np.linalg.norm(forces[free_mask], axis=1).max())
                 else:

@@ -26,6 +26,7 @@ from ogkmc.core.constants import (
     BOND_GAS_LIFT_HEIGHT,
     BOND_GAS_PRECURSOR_DISTANCE,
     BOND_GAS_PRECURSOR_RELAX,
+    BOND_INCLUDE_PARENT_BRIDGES,
     BOND_MATCHING_TRIALS,
     BOND_MAX_HOPS,
     BOND_NEB_INTERPOLATION,
@@ -267,6 +268,8 @@ class AdsorptionCfg:
     pair_n_shells:     int = N_SHELLS_DEFAULT
     #: Maximum surface-graph path length retained for multi-anchor placements.
     max_pair_shells:   int = MAX_PAIR_SHELLS
+    #: Try a pair of bonded atoms in one molecule on the same surface clique.
+    allow_shared_anchor_cliques: bool = False
 
 
 @dataclass
@@ -367,9 +370,8 @@ class BondCfg:
     # These options control bond-site pruning.
     #: BFS depth for the triple ego-graph used by Stage-2 iso-class pruning.
     pair_n_shells:           int  = BOND_PAIR_N_SHELLS
-    #: Stage 2 — keep only the smallest-ego BondReactionSite per
-    #: (frozenset({iso_a, iso_b}), iso_c) adsorption triple.  Mirrors
-    #: ``diffusion.prune_by_adsorption_pair``.
+    #: Stage 2 — keep the smallest-ego class per adsorption triple, selecting
+    #: parent bridges separately when enabled.
     prune_by_triple:         bool = BOND_PRUNE_BY_TRIPLE
     #: Stage 1 — drop iso-classes whose A+B endpoint is bond-changing-
     #: unstable under a calculator relaxation (i.e. the reaction is not
@@ -395,6 +397,8 @@ class BondCfg:
     atom_matching:           str   = BOND_ATOM_MATCHING
     matching_trials:         int   = BOND_MATCHING_TRIALS
     persist_neb_path:        bool  = False
+    #: Also join disjoint sites that preserve the parent's separate anchors.
+    include_parent_bridges:  bool  = BOND_INCLUDE_PARENT_BRIDGES
 
 
 @dataclass

@@ -201,6 +201,9 @@ class DiffusionLateral:
     if TYPE_CHECKING:
         _fingerprint : tuple = field(init=False, repr=False, compare=False)
         _rate_cache : dict = field(init=False, repr=False, compare=False)
+        _warm_start_neb_path: list[Any] = field(init=False, repr=False, compare=False)
+        _warm_start_neb_energies: list[float] = field(init=False, repr=False, compare=False)
+        _warm_start_member_index: int | None = field(init=False, repr=False, compare=False)
 
 
 @dataclass
@@ -340,7 +343,7 @@ def rebuild_diffusion_reverse_indexes(
                     cliques.extend(a_member_cliques[a_m])
                 if b_member_cliques is not None and b_m < len(b_member_cliques):
                     cliques.extend(b_member_cliques[b_m])
-                for clq in cliques:
+                for clq in dict.fromkeys(cliques):
                     diff_clique_to_members.setdefault(clq, []).append(
                         (ds, m_idx)
                     )

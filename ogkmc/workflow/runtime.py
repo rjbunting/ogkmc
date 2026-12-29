@@ -487,6 +487,7 @@ def resolve_channel_runtime(cfg, frozen_indices: list[int] | None) -> ChannelRun
             find_diffusion=d.enabled,
             frozen_indices=frozen_indices,
             bond_max_hops=b.bond_max_hops,
+            bond_include_parent_bridges=b.include_parent_bridges,
             nl_mult=cfg.constants.neighbor_list_multiplier,
             random_seed=cfg.kmc.random_seed,
             adsorbate_bond_tolerance=(
@@ -527,6 +528,7 @@ def resolve_channel_runtime(cfg, frozen_indices: list[int] | None) -> ChannelRun
             bond_prune_fmax=b.prune_fmax,
             bond_prune_max_steps=b.prune_max_steps,
             anchor_k_max=cfg.adsorption.anchor_k_max,
+            allow_shared_anchor_cliques=cfg.adsorption.allow_shared_anchor_cliques,
             bond_types=tuple(b.bond_types),
             include_ring_bonds=b.include_ring_bonds,
             include_homo_coupling=b.include_homo_coupling,

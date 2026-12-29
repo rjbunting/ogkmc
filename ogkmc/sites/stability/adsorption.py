@@ -477,7 +477,8 @@ def check_adsorbate_site_lateral(
     # of scanning every class. Each site owns its fingerprint index, and each
     # lateral class receives its fingerprint when it is created.
     fp_index: dict = getattr(adsorbate_site, "_lateral_fp_index", None)
-    if fp_index is None:
+    # An explicit lateral_classes.clear() also invalidates the lookup index.
+    if fp_index is None or not adsorbate_site.lateral_classes:
         fp_index = {}
         adsorbate_site._lateral_fp_index = fp_index
 

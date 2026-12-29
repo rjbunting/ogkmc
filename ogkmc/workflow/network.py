@@ -190,6 +190,7 @@ class SpeciesNetworkBuilder:
                 sites,
                 templates,
                 max_hops=settings.bond_max_hops,
+                include_parent_bridges=settings.include_parent_bridges,
                 deduplicate_iso=settings.deduplicate_iso,
                 n_shells_pair=settings.pair_n_shells,
                 prune_by_triple=False,
@@ -224,6 +225,7 @@ class SpeciesNetworkBuilder:
             if settings.prune_by_triple and bond_sites:
                 bond_sites = _prune_one_per_adsorption_triple(
                     bond_sites,
+                    include_parent_bridges=settings.include_parent_bridges,
                     verbose=self.verbose,
                     prefix=" (post-stability)",
                 )

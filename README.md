@@ -336,9 +336,10 @@ connections can advance to the existing rate checks.
 With the default preset, if the short attempts run out of steps,
 the solver can [continue the evaluated band](docs/configuration.md)
 with the remaining stage allowance and the same force threshold.
-Only an unchanged pair can proceed to the
-usual channel checks and rate calculation. A converged local peak on a
-shortened segment is withheld from the original reaction.
+For the default search, a shorter segment triggers a check for a registered
+intermediate and its component events. A matching route suppresses the
+direct event. Otherwise the selected NEB peak supplies the transition
+energy and the original endpoints supply the forward and reverse references.
 
 The default waits for two consecutive ordinary checks with the same
 highest image and a maximum residual at or below 0.50 eV/Å before

@@ -15,6 +15,7 @@ from ogkmc.core.constants import (
     BOND_GAS_LIFT_HEIGHT,
     BOND_GAS_PRECURSOR_DISTANCE,
     BOND_GAS_PRECURSOR_RELAX,
+    BOND_INCLUDE_PARENT_BRIDGES,
     BOND_MATCHING_TRIALS,
     BOND_MAX_HOPS,
     BOND_NEB_INTERPOLATION,
@@ -269,6 +270,8 @@ class BondGrowthOptions:
     gas_lift_height: float = BOND_GAS_LIFT_HEIGHT
     optimizer: str = DEFAULT_OPTIMIZER
     optimizer_kwargs: dict[str, Any] = field(default_factory=dict)
+    bond_include_parent_bridges: bool = BOND_INCLUDE_PARENT_BRIDGES
+    allow_shared_anchor_cliques: bool = False
 
     @classmethod
     def from_mapping(

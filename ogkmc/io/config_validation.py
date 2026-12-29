@@ -596,6 +596,10 @@ class _Validator:
 
     def adsorption(self, cfg: Any) -> None:
         self.boolean(
+            cfg.allow_shared_anchor_cliques,
+            "adsorption.allow_shared_anchor_cliques",
+        )
+        self.boolean(
             cfg.prune_stable_only,
             "adsorption.prune_stable_only",
         )
@@ -701,6 +705,7 @@ class _Validator:
             "enabled",
             "include_ring_bonds",
             "include_homo_coupling",
+            "include_parent_bridges",
             "include_dissociation",
             "include_coupling",
             "deduplicate_iso",

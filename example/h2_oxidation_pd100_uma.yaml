@@ -2,6 +2,11 @@
 # Run with:    ogkmc run example/h2_oxidation_pd100_uma.yaml
 schema_version: "1"
 
+constants:
+  # Both H and O must span the 3.89 Å diagonal of the Pd(100) square.
+  # H sets the lower limit. 1.15 gives 3.910 Å for H and 4.715 Å for O.
+  co_bond_factor: 1.15
+
 output:
   dir: ./runs/h2_oxidation_pd100_uma
   trajectory_dump_every: 10
@@ -105,6 +110,7 @@ optimization:
   neb_intermediate_minimum_prominence: 0.01
 
 adsorption:
+  anchor_k_max: 4
   prune_stable_only: true
   prune_fmax: 0.05
   prune_max_steps: 500
@@ -148,6 +154,8 @@ diffusion:
 bond:
   enabled: true
   bond_max_hops: 0
+  # Allow each fourfold O to retain its own bridge from the O2 molecule.
+  include_parent_bridges: true
   bond_types: ["SINGLE", "DOUBLE", "TRIPLE"]
   include_ring_bonds: false
   include_dissociation: true

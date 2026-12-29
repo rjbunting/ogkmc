@@ -231,12 +231,10 @@ Only the bracket around the highest image is refined. If the final
 downhill check changes an anchor, the solver keeps the seed image
 that relaxed to that anchor, unless they coincide. It drops images
 outside the bracket and slices the spring vector to match. The updated
-segment must pass the force, mesh and downhill checks again. A registered
-composite event is suppressed by the existing classifier. An unclassified
-shortened segment is withheld from the parent rate calculation even when
-the local peak converges. Reaching the force threshold alone does not
-establish a chemical channel. Check the topology and rate diagnostics,
-especially if a feed has no surviving dissociation route.
+segment must pass the configured NEB checks. A registered composite event
+is suppressed by the existing classifier. When the network lacks a proven
+replacement, the converged segment supplies the transition energy. Both
+directions use the original reactant and product energies for KMC.
 
 ## Independent reachability control
 

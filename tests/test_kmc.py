@@ -535,6 +535,7 @@ def test_bond_expansion_defers_triple_prune_until_after_stability(monkeypatch):
     )
 
     def fake_find_bond_sites(*args, **kwargs):
+        assert kwargs["include_parent_bridges"] is True
         calls.append((
             "find",
             kwargs["prune_by_triple"],
@@ -552,6 +553,7 @@ def test_bond_expansion_defers_triple_prune_until_after_stability(monkeypatch):
         return [kept]
 
     def fake_prune_triple(sites, **kwargs):
+        assert kwargs["include_parent_bridges"] is True
         calls.append(("triple", [site.iso_class for site in sites]))
         return list(sites)
 
@@ -569,6 +571,7 @@ def test_bond_expansion_defers_triple_prune_until_after_stability(monkeypatch):
         "C",
         calculator=object(),
         bond_prune_by_triple=True,
+        bond_include_parent_bridges=True,
         bond_prune_with_calculator=True,
         bond_prune_fmax=0.041,
         bond_prune_max_steps=321,
@@ -671,6 +674,7 @@ def test_runtime_species_build_retries_transient_failures(monkeypatch):
     def find_sites(*args, **kwargs):
         assert kwargs["prune_fmax"] == pytest.approx(0.023)
         assert kwargs["prune_max_steps"] == 234
+        assert kwargs["allow_shared_anchor_cliques"] is True
         return []
 
     monkeypatch.setattr(expansion, "find_adsorbate_sites", find_sites)
@@ -683,6 +687,7 @@ def test_runtime_species_build_retries_transient_failures(monkeypatch):
         reactant_max_steps=123,
         adsorption_prune_fmax=0.023,
         adsorption_prune_max_steps=234,
+        allow_shared_anchor_cliques=True,
         include_dissociation=False,
         include_coupling=False,
     ) == []

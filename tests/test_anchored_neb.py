@@ -1227,7 +1227,7 @@ def test_anchored_channel_returns_verified_direct_barrier_without_a_live_calcula
 
 
 @pytest.mark.parametrize("diffusion", [True, False])
-def test_default_refines_only_highest_segment_and_withholds_parent_rate(diffusion):
+def test_logging_a_shortened_segment_without_a_classifier_withholds_parent_rate(diffusion):
     classified, minimum, failed = [], [], []
     with pytest.raises(RuntimeError, match="different pair"):
         _channel(
@@ -1245,6 +1245,57 @@ def test_default_refines_only_highest_segment_and_withholds_parent_rate(diffusio
     assert [left.positions[1, 0], right.positions[1, 0]] == pytest.approx([1.0, 2.0], abs=0.003)
     assert len(minimum) == 2
     assert len(failed) == 1 and failed[0][2].get_potential_energy() == pytest.approx(1.0, abs=1e-5)
+
+
+@pytest.mark.parametrize("diffusion", [True, False])
+@pytest.mark.parametrize("capture_path", [True, False])
+def test_unrepresented_minima_keep_the_classified_peak(diffusion, capture_path):
+    from types import SimpleNamespace
+
+    from ogkmc.sites.stability.intermediate_pruning import retain_refinement_and_maybe_suppress
+
+    lateral = SimpleNamespace()
+
+    def classify(left, right, metadata):
+        retain_refinement_and_maybe_suppress(lateral, left, right, metadata, None)
+        return True
+
+    result = _channel(
+        3.0,
+        purpose="diffusion NEB" if diffusion else "bond NEB",
+        diffusion=diffusion,
+        intermediate_refinement_callback=classify,
+        capture_path=capture_path,
+    )
+    assert result.energy_ts == pytest.approx(1.0, abs=1e-5)
+    assert result.intermediate_refinement_performed
+    assert result.intermediate_refinement_count == 1
+    assert result.intermediate_peak_index == 2
+    assert (result.intermediate_left_index, result.intermediate_right_index) == (1, 3)
+    assert result.intermediate_profile_energies == lateral.neb_intermediate_refinement[
+        "stalled_profile_energies_ev"
+    ]
+    assert result.refinement_initial_energy == pytest.approx(0.0, abs=1e-4)
+    assert result.refinement_final_energy == pytest.approx(0.0, abs=1e-4)
+    assert result.refinement_initial_atoms.positions[1, 0] == pytest.approx(1.0, abs=0.003)
+    assert result.refinement_final_atoms.positions[1, 0] == pytest.approx(2.0, abs=0.003)
+    assert (result.path_images is not None) == capture_path
+    assert (result.path_energies is not None) == capture_path
+
+
+def test_classifier_cannot_authorize_an_unrelated_pair(monkeypatch):
+    from ogkmc.sites.stability import anchored_channel
+
+    original = anchored_channel.run_anchored_neb
+
+    def different_pair(*args, **kwargs):
+        [local] = original(*args, **kwargs)
+        local.path[0] = pose(0.25)
+        return [local]
+
+    monkeypatch.setattr(anchored_channel, "run_anchored_neb", different_pair)
+    with pytest.raises(RuntimeError, match="different pair"):
+        _channel(3.0, intermediate_refinement_callback=lambda *args: True)
 
 
 def test_anchored_channel_honors_composite_veto():

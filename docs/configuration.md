@@ -85,6 +85,27 @@ determines which multi-coordinate anchor cliques can exist, and
 `structure.surface_radius_factor` changes the ray-casting discs used only for
 slab surface classification.
 
+### Fourfold hollows on Pd(100)
+
+The [Pd(100) example](../example/h2_oxidation_pd100_uma.yaml) uses
+`constants.co_bond_factor: 1.15` and `adsorption.anchor_k_max: 4`.
+The four Pd atoms must pass all six pair tests, including the two 3.89 Å
+diagonals. With the ASE radii, a factor of 1.15 allows 3.91 Å for H and
+4.715 Å for O. At the default 0.90 the corresponding cutoffs are 3.06 Å
+and 3.69 Å, so increasing the coordination cap alone cannot add these sites.
+
+On clean Pd(111) at the same lattice constant, 1.15 preserves the atop,
+bridge, fcc and hcp candidates for both elements. The next Pd–Pd separation
+is 4.764 Å. For an open surface such as Pd(110), a single atom in a hollow
+can sit below a ridge. When mapping a relaxed atomic hollow to equivalent
+placements, OGKMC checks that the atom is outward of the mean height of
+its bonded Pd atoms and preserves all intended contacts.
+
+This factor affects molecular placements too. Keep stability pruning enabled
+and inspect the surviving sites after changing it. For a different metal,
+facet or strain, check the actual surface distances. Use a fresh output
+directory and checkpoint when changing the site inventory.
+
 ### Lateral interaction range
 
 With `kmc.lateral_interactions: true`, `constants.lateral_shells` controls the
@@ -180,8 +201,8 @@ only. A side without a new minimum keeps its current endpoint. Two
 consecutive ordinary evaluations must have the same highest image and
 a maximum residual of at most 0.50 eV/Å before climbing. A stretched
 interval can be bisected once during a climb, followed by ordinary NEB
-and a fresh handoff. A local peak on a changed pair is withheld from
-the original reaction.
+and a fresh handoff. A change of endpoints triggers the registered
+intermediate check described below.
 
 The [Pd(111) UMA example](../example/h2_oxidation_pd111_uma.yaml) sets the
 image grid, springs, valley settings and force thresholds explicitly.
@@ -333,11 +354,14 @@ then releases two copies of the new peak using the same damped FIRE test
 as for other rescued direct paths. A fast quasi-Newton flank check alone
 cannot establish which endpoints a saddle connects.
 A confirmed valley, repeated split or registered composite veto precludes
-this retry. A changed pair is submitted for composite classification.
-The original reaction receives no barrier from a shortened path, even if
-the new segment converges. This can leave unclassified
-paths unavailable to KMC. See the stored band and channel diagnostics before
-interpreting a missing reaction.
+this retry. At every split, bond and diffusion channels check whether a
+registered intermediate and its component events already represent the
+route. A proven alternative suppresses the direct event. Without a proven
+alternative the default anchored search keeps the selected segment. If it
+converges, the rate uses the transition energy on the original energy scale
+and the original KMC endpoints. The relaxed local bounds and the parent
+profile are recorded in the refinement diagnostics. A standalone call
+without a network classifier cannot make this decision for a shortened path.
 
 For offline recovery from a verified downhill release to a different minimum,
 `seed_neb_from_descent` keeps the summit and undisturbed side of a climbing
@@ -566,12 +590,12 @@ Numerical NEB non-convergence is likewise not a chemical stability result.
 OGKMC preserves the last-known band, leaves the lateral class undecided, and
 omits only that reaction from the current rate-index sweep. Other valid
 reactions remain available, so one exhausted optimizer cannot prevent the KMC
-loop from starting. The failure reason suppresses automatic retries, including
-after checkpoint resume, and the failed structures remain available as diagnostics.
-Endpoint or transition-state topology failures remain chemically invalid and
-are excluded as before. If an optional bare-band warm start does not converge,
-the target lateral NEB instead falls back to its configured interpolation while
-the bare class stays undecided.
+loop from starting. A recorded numerical failure, an invalid structure or a
+registered composite event disables both the target NEB and any preparatory
+bare NEB for that target, including after checkpoint resume. The failed
+structures remain available for diagnostics. Other local environments are
+evaluated independently. If the optional bare warm start fails, an eligible
+target can still use its configured interpolation.
 
 The supported algorithmic keywords depend on the selected optimizer and the
 installed ASE version. Common controls are `maxstep` and `alpha` for BFGS;
@@ -818,12 +842,46 @@ cache or resume contract being able to detect it.
 | `endpoint_fmax` | `0.05` eV/Å | Occupied/unoccupied endpoint threshold used to construct adsorption/desorption rates. |
 | `endpoint_max_steps` | `200` | Occupied/unoccupied endpoint step limit. |
 | `anchor_k_max` | `4` | Maximum anchor clique size. Four covers atop, bridge, three-fold, and four-fold sites while bounding dense-graph enumeration; set to `null` for legacy unbounded enumeration. |
+| `allow_shared_anchor_cliques` | `false` | Also try a directly bonded pair of eligible anchors in one molecule on the same surface clique. |
 | `n_shells_anchor` | `null` | Anchor-environment graph depth; `null` selects it automatically from molecular reach. |
 | `pair_n_shells` | `1` | Local graph depth used to classify multi-anchor molecular placements. |
 | `max_pair_shells` | `10` | Maximum allowed surface-graph path length between anchors in one placement. |
 
-Changing `anchor_k_max` on a reused graph rebuilds its anchor cache, including
+Changing `constants.co_bond_factor` or `anchor_k_max` on a reused graph rebuilds its anchor cache, including
 when changing a finite cap to `null` (`None` in Python) for uncapped enumeration.
+
+With `allow_shared_anchor_cliques: true`, a pair may share a surface atom,
+bridge or hollow if both elements have that clique in their anchor lists.
+Other anchors in that placement each use their own clique. A shared pair
+keeps its initial bond length and starts along a gap in the local substrate
+directions. The usual geometry and stability filters apply. Symmetry-related
+assignments are grouped. Each retained molecular placement occupies the
+clique once and prevents another molecule from taking it.
+
+This option applies to feed species and newly generated species. It can
+introduce a molecular adsorption step before dissociation. The gas fallback
+is only used for a molecule with no surviving adsorbed site. Changing the
+option changes the site catalogue and requires a fresh checkpoint.
+
+### Adsorption rate per placement
+
+The reversible adsorption model sets one common energy level 0.100 eV
+above the higher endpoint. Define Δ as the occupied energy minus the sum
+of the empty surface energy and the standard-state gas energy. When the
+free energies are available, Δ is ΔG at the run temperature. The
+electronic-energy calculation uses ΔE instead.
+
+| Direction | Barrier | Rate per placement |
+| --- | --- | --- |
+| Adsorption | `EA_MIN + max(0, Δ)` | `κ (kBT/h) exp(−barrier/kBT) (p/p°)` |
+| Desorption | `EA_MIN + max(0, −Δ)` | `κ (kBT/h) exp(−barrier/kBT)` |
+
+Here `EA_MIN` is 0.100 eV and `p°` is 1 bar. A negative adsorption energy
+can become a positive adsorption free energy when gas entropy is lost.
+For example, ΔG of +0.234 eV gives a 0.334 eV adsorption barrier and a
+0.100 eV desorption barrier. The KMC propensity for a species sums rates
+over its applicable placements. A subsequent surface bond change has
+its own NEB transition energy.
 
 ## `kmc`
 
@@ -882,7 +940,8 @@ halves `dt`; BFGS, which has no timestep, halves `maxstep`. Set the spacing to
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Enable bond-changing channels. |
-| `bond_max_hops` | `0` | Maximum surface separation for A/B candidates. |
+| `bond_max_hops` | `0` | Maximum distance in surface graph edges between A and B, and from adsorbed C to the union of A and B. Zero requires a shared surface atom at each check. |
+| `include_parent_bridges` | `false` | Also allow disjoint A and B placements that retain the separate surface anchors of adsorbed C. Select a representative of this family separately during triple pruning. |
 | `bond_types` | `["SINGLE", "DOUBLE", "TRIPLE"]` | Allowed RDKit bond types. |
 | `include_ring_bonds` | `false` | Include ring-bond transformations. |
 | `include_homo_coupling` | `true` | Permit A + A coupling templates. |
@@ -894,7 +953,7 @@ halves `dt`; BFGS, which has no timestep, halves `maxstep`. Set the spacing to
 | `gas_precursor_distance` | `2.5` Å | Initial minimum molecule-to-slab distance for the precursor relaxation. |
 | `auto_build_leaf_species` | `true` | Build implied species absent from the feed list. |
 | `pair_n_shells` | `1` | Ego-graph depth for triple pruning. |
-| `prune_by_triple` | `true` | Keep the preferred stable class per adsorption triple. |
+| `prune_by_triple` | `true` | Keep the class with the smallest local graph per adsorption triple, within each enabled family. |
 | `prune_with_calculator` | `true` | Relax and reject unstable A+B endpoints. |
 | `prune_fmax` | `0.05` eV/Å | Bond-pruning threshold. |
 | `prune_max_steps` | `500` | Bond-pruning step limit. |
@@ -911,14 +970,52 @@ halves `dt`; BFGS, which has no timestep, halves `maxstep`. Set the spacing to
 | `matching_trials` | `8` | Maximum connectivity-preserving mapping trials used to minimize endpoint displacement. |
 | `persist_neb_path` | `false` | Save both bond NEB paths for successful runs; failed NEBs retain them automatically. |
 
-For a gas-fed bond dissociation such as H2(g) to 2H*, OGKMC does not
-interpolate directly from a distant gas molecule to the dissociated adsorbates.
-It first aligns the intact molecule above the reacting site and lowers it to
-`gas_precursor_distance`. It then fixes the slab and lateral adsorbates and
-relaxes the molecule. The relaxed precursor becomes the physical endpoint of
-the bond NEB. For KMC thermodynamics, `energy_c` remains the sum of the empty
-surface and gas-phase energies. The separate precursor energy is stored as
-`energy_c_precursor` and `energies_ev.state_c_precursor` for diagnostics.
+#### Surface coordination during splitting and coupling
+
+OGKMC enumerates A* + B* ⇌ C* in both directions from the same placements.
+The ordinary zero-hop search starts by requiring the two fragments to touch
+at least one common surface atom. They still cannot occupy the same anchor
+clique. This first check can miss a molecule spanning two distinct sites.
+For example, O₂ on Pd(100) can bind through two separate Pd pairs. Each O
+can retain its own pair as it moves into a fourfold hollow, even though the
+two final hollows have no common Pd atom.
+
+The [Pd(100) example](../example/h2_oxidation_pd100_uma.yaml) uses
+
+```yaml
+bond:
+  bond_max_hops: 0
+  include_parent_bridges: true
+  prune_by_triple: true
+```
+
+With this option, disjoint A and B can also connect through C. Each fragment
+must contain at least one complete anchor of C. Every nonempty anchor of C
+must be contained in the contact set of a single atom in A or B. This is a
+geometric candidate test. Atom mapping, endpoint stability and the reaction
+path still need to pass their usual checks.
+
+For a given adsorption triple, pruning then keeps up to one ordinary class
+and one class with disjoint fragments that preserve the parent anchors.
+Increasing the hop limit alone can admit a candidate that triple pruning
+later discards. The graph size used for pruning does not measure the
+barrier. Changing the option changes the reaction inventory and requires
+a fresh checkpoint.
+
+#### Gas-fed dissociation
+
+When C has no adsorbed sites and a gas reactant is available, the gas
+channel uses the A/B hop limit alone. No adsorbed parent is required.
+With `gas_precursor_relax: true`, OGKMC aligns the intact molecule above
+the reacting site, lowers it to `gas_precursor_distance` and relaxes it
+with the slab and lateral adsorbates fixed. The relaxed precursor becomes
+the molecular endpoint of the bond NEB. With `false`, the lifted intact
+molecule is used directly. Neither choice guarantees a direct path.
+
+In both cases the KMC energy `energy_c` is the sum of the empty surface
+and gas-phase energies. When calculated, the separate precursor energy is
+stored as `energy_c_precursor` and `energies_ev.state_c_precursor` for
+diagnostics.
 
 #### Gas precursor release checks
 
@@ -949,15 +1046,25 @@ full measured release. The interpolated poses only initialize the band.
 
 When lateral interactions are enabled, diffusion and bond channels
 automatically retain the optimized no-neighbour NEB band as an internal
-warm-start asset. Before evaluating a lateral class with a neighbouring
+warm-start asset. Before evaluating an eligible lateral class with a neighbouring
 adsorbate, OGKMC runs the corresponding bare calculation if no compatible
 band exists, projects that band into the new endpoint layout, and reoptimizes
 all images. If the bare calculation fails or its band is incompatible, the
 channel uses its configured interpolation. This behavior is automatic and
 does not change the output-only `persist_neb_path` setting.
 
-The bare warm-start calculation supplies electronic geometry only. The final
-occupied-surface calculation supplies all thermochemistry and KMC rates.
+A bare path calculated solely to initialize a different environment needs
+only electronic energies and structures. If the active event itself has
+no neighbours, its calculation includes the requested thermochemistry.
+If an earlier bare path later becomes active, OGKMC computes missing
+vibrational corrections once from its saved endpoints and saddle, including
+the separate surface and isolated gas references for gas products. If an
+older checkpoint lacks the required structures, OGKMC reruns the normal
+calculation for that event. With `free_energy.enabled: true`, both endpoints
+and the transition state must have free energies before a bond or diffusion
+rate can be used. An incomplete result raises a calculator error. The
+cache-only Python helpers apply this check when passed enabled
+`free_energy_options`.
 
 The source is the final optimized band, including any shortened segment left
 by intermediate-minimum refinement. Its slab/reacting-atom displacements from

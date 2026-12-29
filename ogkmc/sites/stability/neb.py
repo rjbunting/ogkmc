@@ -141,7 +141,7 @@ def neb_refinement_policy(optimizer: str, options: Mapping[str, Any] | None) -> 
         return NEB_INTERMEDIATE_REFINEMENT_POLICY
     if (options or {}).get("workflow") == "connect":
         return "anchored_connect_rebracket_v1"
-    return "anchored_highest_relaxed_band_v1"
+    return "anchored_highest_relaxed_band_v2"
 
 
 def normalize_neb_method(value: str) -> str:
@@ -902,7 +902,7 @@ def run_neb(
     intermediate_min_images: int | None = None,
     intermediate_max_images: int | None = None,
     intermediate_refinement_callback: (
-        Callable[[Atoms, Atoms, dict[str, Any]], None] | None
+        Callable[[Atoms, Atoms, dict[str, Any]], bool | None] | None
     ) = None,
     intermediate_minimum_callback: (
         Callable[[Atoms, Atoms, list[Atoms], dict[str, Any]], None] | None
@@ -923,10 +923,9 @@ def run_neb(
     the segment around its highest interior image. It manages the climbing
     switch and its own retries. A larger per-stage budget
     reserves steps beyond the fast attempt for a FIRE continuation.
-    Only direct bands with unchanged
-    endpoints can return a rate candidate. An intermediate is passed to the
-    channel classifier, and any shortened path is excluded from the parent
-    channel even when its local peak converges.
+    At each split, the channel classifier checks the relaxed pair against
+    the registered network. If the classifier permits the event, a converged
+    shortened segment can supply its peak on the original energy reference.
 
     Ordinary FIRE may begin with ``downhill_check=True`` as a preconditioner.
     If five rollback halvings collapse its timestep, OGKMC disables the
@@ -970,6 +969,9 @@ def run_neb(
     replacement band always begins with ordinary NEB, even if a CI-only restart
     triggered it. ``intermediate_refinement_callback`` captures each optimized
     pair and its trigger/checkpoint provenance before constructing the next band.
+    In the default anchored workflow a channel classifier returns True to keep
+    the event when the network has no proven replacement route. A callback
+    that only logs a bracket does not supply this decision.
     Independently of the stagnation clock, every successfully converged ordinary
     or CI stage receives one final profile inspection. A usable bracket restarts
     the shortened segment before the workflow advances or returns its result.

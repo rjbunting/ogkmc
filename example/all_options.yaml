@@ -420,6 +420,8 @@ adsorption:
   # Maximum surface anchor-clique size. Four covers atop, bridge, three-fold,
   # and four-fold sites. null restores unbounded enumeration and may be costly.
   anchor_k_max: 4
+  # Allow two bonded atoms of one molecule to share a surface clique.
+  allow_shared_anchor_cliques: false
 
   # Local graph depth used to distinguish anchor environments. null selects a
   # value automatically from molecular reach and
@@ -559,6 +561,10 @@ bond:
   # share a surface atom; it does not disable bond events.
   bond_max_hops: 0
 
+  # Also allow disjoint fragment sites that each retain a distinct anchor
+  # of the molecular site and together retain every anchor. Surface C only.
+  include_parent_bridges: false
+
   # Unique subset of SINGLE, DOUBLE, TRIPLE, and AROMATIC RDKit bond types.
   bond_types: [SINGLE, DOUBLE, TRIPLE]
 
@@ -596,7 +602,8 @@ bond:
   # Local ego-graph depth for adsorption-triple classification.
   pair_n_shells: 1
 
-  # Keep one preferred bond-reaction class per adsorption triple.
+  # Keep one preferred class per adsorption triple. When enabled above,
+  # parent bridges have their own representative for the same triple.
   prune_by_triple: true
 
   # Relax and reject unstable A+B endpoints using the configured calculator.

@@ -181,6 +181,10 @@ when checking surface attachments, including atoms with no surface bond.
 Adsorption and desorption share one lateral class. A gas reactant occupies or
 vacates a concrete surface placement. Adsorption propensities are multiplied
 by the configured partial pressure in bar.
+With `adsorption.allow_shared_anchor_cliques`, one pair of directly bonded
+anchor atoms in the same molecule may bind to one surface clique. Both atom
+nodes and their substrate contacts remain in the graph. The placement is
+counted once in occupancy and in the reverse index for that clique.
 Lateral graph matching labels the reacting molecule separately from occupied
 neighbors, so removing different molecules cannot reuse one removal energy.
 
@@ -193,10 +197,12 @@ handoff. It selects the nearest relaxed minima around the highest interior
 image and continues only within that interval. This can repeat when a
 new minimum appears. The same rule applies to bond changes.
 
-A climbing image on a shortened path belongs to its local minima. The
-classifier can identify a composite event, and a shortened path cannot
-supply the parent rate. For a verified direct event, forward and reverse
-rates use one common effective transition-state level with the rate floor.
+At each split the channel classifier checks the registered placements and
+component events. A proven composite suppresses the direct event. When the
+network has no proven replacement, a converged segment on the classified
+pair supplies the transition energy. The rate calculation keeps the original
+endpoints. Both directions use one effective transition-state level with the
+rate floor. A bare call without the classifier withholds a shortened path.
 Lateral graph matching preserves the ordered A/B endpoint roles of cached
 energies. Each matched member still supports both firing directions.
 

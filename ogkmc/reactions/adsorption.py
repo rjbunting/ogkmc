@@ -216,8 +216,8 @@ def is_clique_blocked(
 ) -> bool:
     """Return True if any *other* occupied adsorbate shares an exact clique.
 
-    Two adsorbate atoms that bind to exactly the same set of surface atoms
-    cannot physically co-exist.  When the current member's bonding clique is
+    A molecule can have two anchors on one clique. Its own nodes do not
+    block it. When the current member's bonding clique is
     already claimed by an occupied neighbour, the site is blocked and neither
     adsorption (for an empty member) nor lateral-class classification of the
     member should be attempted.
