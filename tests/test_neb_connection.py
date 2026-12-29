@@ -218,7 +218,7 @@ def test_deeper_minimum_interrupts_refit_before_a_new_climbing_band_is_verified(
     assert path[-1].positions[1, 0] == 2
 
 
-def test_refit_keeps_improving_past_24_steps_on_the_same_mesh():
+def test_dense_refit_converges_without_moving_the_coupled_bond_peak():
     from dataclasses import replace
 
     calc, rows = CoupledBond(), []
@@ -236,15 +236,35 @@ def test_refit_keeps_improving_past_24_steps_on_the_same_mesh():
         fragment=(1, 2, 3),
         same=lambda x, y: connection._norm(connection._delta(x, y)) <= opts.pose_tol,
     )
-    # A fine grid and a tighter force target exercise a long flank relaxation.
-    mesh = replace(opts, max_gap=0.15, steps=32, spring=6.0, fmax=0.025)
+    # Keep the fine grid and tight force target. The Anderson fit may reach
+    # tolerance in one pass or need a restart depending on numerical rounding.
+    mesh = replace(opts, max_gap=0.15, spring=6.0, fmax=0.025)
     result = connection._rebuild(peak, (a, b), traces, calc, mesh, rows.append)
+    assert result.status == "converged" and result.fmax <= mesh.fmax
+    np.testing.assert_array_equal(result.path[result.peak].positions, peak.positions)
+    for x, y in zip(result.path, result.path[1:]):
+        assert connection._norm(connection._delta(x, y)) <= mesh.max_gap
+
+
+def test_refit_keeps_improving_past_24_steps_on_the_same_mesh(monkeypatch):
+    from ogkmc.sites.stability import anchored
+
+    # On a straight band the only flank force is the spring imbalance.
+    # Projected descent reduces it by a factor of 1 - 2*k/alpha per step.
+    # This exercises the restart budget independently of Anderson mixing.
+    monkeypatch.setattr(anchored, "_optimizer", anchored._ProjectedDescent)
+    calc, rows = Wells(), []
+    path = [connection._measure(pose(x), calc) for x in (0, 0.15, 0.5, 0.85, 1)]
+    mesh = connection.BandSettings(max_gap=0.4, steps=32, spring=0.3, fmax=0.006)
+    result = connection._refit(path, 2, [mesh.spring] * 4, calc, mesh, rows.append)
     [start] = [i for i, r in enumerate(rows) if r.get("stage") == "continue_flanks"]
     continuation = [r for r in rows[start + 1 :] if r.get("phase") == "climb"]
+    assert continuation[0]["fmax"] == pytest.approx(rows[start]["fmax"])
     assert continuation[24]["fmax"] > mesh.fmax
     assert 24 < continuation[-1]["step"] <= mesh.steps
     assert result.status == "converged" and result.fmax <= mesh.fmax
-    np.testing.assert_array_equal(result.path[result.peak].positions, peak.positions)
+    assert result.peak == 2 and result.springs == [mesh.spring] * 4
+    np.testing.assert_array_equal(result.path[result.peak].positions, path[2].positions)
 
 
 @pytest.mark.parametrize("budget,veto", [(2, False), (1, False), (2, True)])
