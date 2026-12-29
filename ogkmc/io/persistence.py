@@ -348,11 +348,21 @@ def _reaction_description(
     delta_ev: float | None = None,
     barrier_ev: float | None = None,
     energy_basis: str | None = None,
+    gas_free_energies: dict[str, float] | None = None,
 ) -> str:
     """Build the human-readable one-line event description for *reaction*."""
     kind = str(getattr(reaction, "kind", "adsorption"))
     delta = float(reaction.delta_e) if delta_ev is None else float(delta_ev)
     barrier = float(reaction.barrier) if barrier_ev is None else float(barrier_ev)
+    if energy_basis is None:
+        # Definitions can be published long before the first firing. Use
+        # the same free-energy comparison as the compact event writer.
+        delta_g, barrier_g = _event_free_energetics(reaction, gas_free_energies)
+        energy_basis = _event_rate_basis(
+            rate_delta_ev=delta, rate_barrier_ev=barrier,
+            delta_g_ev=delta_g, barrier_g_ev=barrier_g,
+            delta_e_ev=None, barrier_ev=None,
+        )
     if _kind_subdir(kind) == "diffusion":
         out = DIFFUSION_DESCRIPTION_FMT.format(
             smiles    = smiles,
@@ -898,7 +908,7 @@ class ReactionWriter:
         self._discovery_steps: dict[tuple[str, str, int, int], int] = {}
         self._pending_payloads: dict[tuple[str, str, int, int], dict[str, Any]] = {}
         self._reaction_definitions: dict[str, dict[str, Any]] = {}
-        self._reconciled_bond_keys: set[tuple[str, str, int, int]] = set()
+        self._transitions_to_reconcile: set[tuple[str, str, int, int]] = set()
         self._diagnostics = _DiagnosticFiles()
         self._index: ReactionIndexWriter | None = None
         if append and checkpoint_step is not None:
@@ -1066,6 +1076,14 @@ class ReactionWriter:
             payload = restored_payloads.get(key)
             if payload is None:
                 continue
+            # A restored bond may gain gas-reference structures. An older
+            # diffusion result may gain thermochemistry on first activation.
+            if key[0] == "bond" or (
+                key[0] == "diffusion"
+                and any((payload.get("free_energies_ev") or {}).get(k) is None
+                        for k in ("g_a", "g_b", "g_ts"))
+            ):
+                self._transitions_to_reconcile.add(key)
             recovered_stats = dict(self._folder_meta[key])
             recovered_event = last_event_by_key.get(key)
             recovered_last_event = None
@@ -1408,7 +1426,7 @@ class ReactionWriter:
             lateral_class=lat,
             discovery_step=self._discovery_steps[(sub, species, iso, lat)],
             smiles=smiles,
-            description=_reaction_description(reaction, smiles),
+            description=_reaction_description(reaction, smiles, gas_free_energies=gas_free_energies),
             step=step,
             fired=fired,
             stats=meta,
@@ -1488,7 +1506,7 @@ class ReactionWriter:
                 rate_energy_basis=event.get("rate_energy_basis"),
             )
 
-    def _refresh_bond_structure_document(
+    def _refresh_transition_document(
         self,
         folder: Path,
         reaction,
@@ -1498,7 +1516,7 @@ class ReactionWriter:
         gas_energies: dict[str, float] | None,
         gas_free_energies: dict[str, float] | None,
     ) -> None:
-        """Rebuild static bond metadata after late asset reconciliation."""
+        """Publish recovered transition data without rewriting the firing history."""
         metadata_path = folder / "reaction.json"
         existing = self._pending_payloads.get(key)
         pending = existing is not None
@@ -1512,12 +1530,12 @@ class ReactionWriter:
         smiles = _reaction_smiles(reaction)
         refreshed = build_reaction_payload(
             reaction,
-            subdir="bond",
+            subdir=key[0],
             iso_class=iso,
             lateral_class=lat,
             discovery_step=self._discovery_steps[key],
             smiles=smiles,
-            description=_reaction_description(reaction, smiles),
+            description=_reaction_description(reaction, smiles, gas_free_energies=gas_free_energies),
             step=int(step),
             fired=False,
             stats=self._folder_meta[key],
@@ -1526,6 +1544,13 @@ class ReactionWriter:
             gas_energies=gas_energies,
             gas_free_energies=gas_free_energies,
         )
+        if key[0] == "diffusion":
+            # Keep the original calculator, geometry and diagnostics. Only
+            # the thermal terms and the resulting rate description changed.
+            refreshed = {
+                **existing,
+                **{k: refreshed[k] for k in ("free_energies_ev", "vibrations", "description")},
+            }
         if existing.get("last_event") is not None:
             refreshed["last_event"] = existing["last_event"]
         if existing.get("rate_energy_bases"):
@@ -1560,9 +1585,9 @@ class ReactionWriter:
 
         Idempotent: the first call materialises the folder and writes
         ``occupied.extxyz`` / ``unoccupied.extxyz`` and an initial
-        ``reaction.json`` (with ``stats.count = 0``). Subsequent bond calls
-        reconcile any structures that became available after the folder was
-        first registered, including across checkpoint resumes.
+        ``reaction.json`` (with ``stats.count = 0``). On resume, bond and
+        diffusion definitions can acquire missing thermochemistry. Bond
+        calls also reconcile any structures that became available later.
 
         Used by the KMC driver to persist **every** reaction in the
         current applicable list — not just the one chosen for execution —
@@ -1581,22 +1606,26 @@ class ReactionWriter:
                 / species
                 / _kind_folder_name(sub, iso, lat),
             )
+            refresh = key in self._transitions_to_reconcile
             if sub == "bond":
-                wrote_assets = _write_missing_bond_result_assets(
+                refresh |= _write_missing_bond_result_assets(
                     folder,
                     reaction.site,
                     reaction.lateral_class,
                 )
-                if wrote_assets or key not in self._reconciled_bond_keys:
-                    self._refresh_bond_structure_document(
-                        folder,
-                        reaction,
-                        key,
-                        step=int(step),
-                        gas_energies=gas_energies,
-                        gas_free_energies=gas_free_energies,
-                    )
-                    self._reconciled_bond_keys.add(key)
+            elif refresh:
+                refresh = all(getattr(reaction.lateral_class, k, None) is not None
+                              for k in ("g_a", "g_b", "g_ts"))
+            if refresh:
+                self._refresh_transition_document(
+                    folder,
+                    reaction,
+                    key,
+                    step=int(step),
+                    gas_energies=gas_energies,
+                    gas_free_energies=gas_free_energies,
+                )
+                self._transitions_to_reconcile.discard(key)
             return folder
         folder = self._ensure_reaction_folder(
             reaction,
@@ -1605,8 +1634,6 @@ class ReactionWriter:
         self._write_reaction_json(
             folder, reaction, step, gas_energies, gas_free_energies, fired=False,
         )
-        if sub == "bond":
-            self._reconciled_bond_keys.add(key)
         return folder
 
     # ------------------------------------------------------------------

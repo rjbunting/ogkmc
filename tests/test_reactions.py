@@ -311,6 +311,8 @@ def test_diffusion_runs_missing_bare_path_before_lateral_neb(monkeypatch, existi
         lc.energy_a = 0.0
         lc.energy_b = 0.2
         lc.energy_ts = 0.8
+        if thermo_enabled:
+            lc.g_a, lc.g_b, lc.g_ts = 0.1, 0.2, 0.7
         lc.stable = True
         return 0.0, 0.2, 0.8
 
@@ -339,6 +341,7 @@ def test_diffusion_runs_missing_bare_path_before_lateral_neb(monkeypatch, existi
 
     assert reaction is not None
     assert reaction.lateral_class is lateral
+    assert reaction.barrier == pytest.approx(0.6 if thermo_enabled else 0.8)
     assert site._member_lc[0] is lateral
     assert bare.members == []
     assert order == [
@@ -926,6 +929,8 @@ def test_bond_runs_missing_bare_path_before_lateral_neb(monkeypatch, existing_ba
         lc.energy_ab = 0.0
         lc.energy_c = 0.2
         lc.energy_ts = 0.8
+        if thermo_enabled:
+            lc.g_ab, lc.g_c, lc.g_ts = 0.1, 0.2, 0.7
         lc.stable = True
         return 0.0, 0.2, 0.8
 
@@ -954,6 +959,7 @@ def test_bond_runs_missing_bare_path_before_lateral_neb(monkeypatch, existing_ba
 
     assert reaction is not None
     assert reaction.lateral_class is lateral
+    assert reaction.barrier == pytest.approx(0.6 if thermo_enabled else 0.8)
     assert site._member_lc[0] is lateral
     assert bare.members == []
     assert order == [

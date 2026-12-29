@@ -61,7 +61,6 @@ Public API
 from __future__ import annotations
 
 from contextvars import copy_context
-from copy import copy
 from dataclasses import dataclass
 from typing import Any, Iterable
 
@@ -77,9 +76,16 @@ from ogkmc.io.calculators import (
 )
 from ogkmc.sites.bond import BondReactionSite, BondReactionLateral
 from ogkmc.reactions._diagnostics import note_diagnostic
-from ogkmc.reactions._lateral import classify_member
+from ogkmc.reactions._lateral import (
+    classify_member,
+    needs_neb,
+    new_seed_capture,
+    prepare_seed_thermochemistry,
+    require_rate_thermochemistry,
+)
 from ogkmc.reactions.rates import EA_MIN, DEFAULT_TRANSMISSION_COEFFICIENT, _eyring_prefactor
 from ogkmc.sites.stability.bond import (
+    _apply_bond_thermochemistry,
     _stamp_gas_product_runtime_state,
     check_bond_site_lateral,
     check_bond_site_stability,
@@ -390,6 +396,7 @@ def _bond_energetics_cached(
         for name in ("g_ab", "g_c", "g_ts")
     )
     if use_g:
+        assert lc.g_ab is not None and lc.g_c is not None and lc.g_ts is not None
         e_ab = float(lc.g_ab)
         e_c = float(lc.g_c)
         e_ts = float(lc.g_ts)
@@ -475,6 +482,8 @@ def _bond_seed_path(
         "_warm_start_member_index",
         None,
     )
+    if source_member is None:
+        return None, None
     try:
         source_member = int(source_member)
     except (TypeError, ValueError, OverflowError):
@@ -652,10 +661,27 @@ def get_applicable_bond_reaction_for_member(
                 lc,
                 nl_mult=nl_mult,
             )
+            if prepare_seed_thermochemistry(
+                lc, free_energy_options, calculator, ("ab", "c", "ts"),
+            ):
+                note_diagnostic("bond", brs, lc)
+                n_slab = sum(d.get("type") in ("bulk", "surface") for _, d in G.nodes(data=True))
+                n_reacting = sum(len(ids) for ids in brs.member_node_ids[index][:2])
+                assert lc.energy_ab is not None and lc.energy_c is not None and lc.energy_ts is not None
+                _apply_bond_thermochemistry(
+                    lc, brs, atoms_ab=lc.atoms_ab, atoms_c=lc.atoms_c, atoms_ts=lc.atoms_ts,
+                    energy_ab=lc.energy_ab, energy_c=lc.energy_c, energy_ts=lc.energy_ts,
+                    n_slab=n_slab, n_lateral=len(lc.atoms_ab) - n_slab - n_reacting,
+                    n_reacting=n_reacting, gas_product=bool(getattr(brs, "gas_product", False)),
+                    calculator=calculator, free_energy_options=free_energy_options,
+                    temperature_k=float(temperature), vib_cache_root=vib_cache_root,
+                )
+            # If the active event is itself bare, capture its band during
+            # the normal rate calculation, including requested vibrations.
             if (
                 bare_lc is not None
-                and lc.stable is None
-                and direct_event_is_admissible(lc)
+                and lc is not bare_lc
+                and needs_neb(lc)
             ):
                 bare_seed_path, bare_seed_member_index = _bond_seed_path(
                     bare_lc,
@@ -666,18 +692,11 @@ def get_applicable_bond_reaction_for_member(
                     bare_lc.stable is True and bare_seed_path is None
                 )
                 if preserve_bare_result:
-                    capture_lc = copy(bare_lc)
-                    capture_lc.stable = None
+                    capture_lc = new_seed_capture(bare_lc)
                 elif bare_lc.stable is not True:
                     bare_seed_path = None
                     bare_seed_member_index = None
-                if (
-                    capture_lc.stable is None
-                    and direct_event_is_admissible(capture_lc)
-                    and not getattr(
-                        capture_lc, "last_failure_reason", None,
-                    )
-                ):
+                if needs_neb(capture_lc):
                     note_diagnostic("bond", brs, bare_lc)
                     try:
                         check_bond_site_stability(
@@ -761,12 +780,7 @@ def get_applicable_bond_reaction_for_member(
                                 bare_seed_member_index
                             )
 
-            if (
-                lc.stable is None
-                and direct_event_is_admissible(lc)
-                and calculator is not None
-                and not getattr(lc, "last_failure_reason", None)
-            ):
+            if calculator is not None and needs_neb(lc):
                 note_diagnostic("bond", brs, lc)
                 try:
                     check_bond_site_stability(
@@ -775,11 +789,8 @@ def get_applicable_bond_reaction_for_member(
                         index,
                         lc,
                         calculator,
-                        neb_seed_path=(
-                            bare_seed_path
-                            if lc is not bare_lc
-                            else None
-                        ),
+                        capture_neb_path=lc is bare_lc,
+                        neb_seed_path=bare_seed_path,
                         neb_seed_member_index=bare_seed_member_index,
                         **stability_kwargs,
                     )
@@ -853,6 +864,7 @@ def get_applicable_bond_reaction_for_member(
                 and lc.energy_c is not None
                 and lc.energy_ts is not None
             ):
+                require_rate_thermochemistry(lc, free_energy_options, ("ab", "c", "ts"))
                 brs._member_lc[index] = lc
                 delta_e, barrier, rate = _bond_energetics_cached(
                     lc,
@@ -1200,8 +1212,12 @@ def fast_bond_reaction_for_member(
     *,
     temperature: float,
     transmission_coefficient: float = DEFAULT_TRANSMISSION_COEFFICIENT,
+    free_energy_options=None,
 ) -> BondReaction | None:
     """Build the current BondReaction for one member from cached state.
+
+    With free energies explicitly enabled, an incomplete cache raises
+    CalculatorConfigError. The full evaluator can complete those states.
 
     Cache-only fast path mirroring
     :func:`ogkmc.reactions.diffusion.fast_diffusion_for_member`.
@@ -1221,6 +1237,7 @@ def fast_bond_reaction_for_member(
     if lc.energy_ab is None or lc.energy_c is None or lc.energy_ts is None:
         return None
 
+    require_rate_thermochemistry(lc, free_energy_options, ("ab", "c", "ts"))
     delta_e, barrier, rate = _bond_energetics_cached(
         lc, direction,
         temperature              = temperature,

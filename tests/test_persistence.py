@@ -1166,6 +1166,57 @@ def test_reaction_writer_records_adsorption_free_energy_event_fields(
     assert vib["imag_ev"] == [0.0030995]
 
 
+@pytest.mark.parametrize("kind", ["bond", "diffusion"])
+def test_resumed_transition_publishes_new_free_energies_preserving_history(tmp_path, kind):
+    is_bond = kind == "bond"
+    labels = ("ab", "c", "ts") if is_bond else ("a", "b", "ts")
+    site = SimpleNamespace(
+        iso_class=1, reactant="[O]",
+        member_node_ids=[([1], [2], [3, 4])] if is_bond else [([1], [2])],
+        template=SimpleNamespace(
+            smiles_a="[O]", smiles_b="[O]", smiles_c="O=O", bond_type="DOUBLE", source="test",
+        ),
+    )
+    lc = SimpleNamespace(lateral_class=0)
+    for label, value in zip(labels, (-10., -9.8, -9.5)):
+        setattr(lc, "energy_" + label, value)
+    reaction = SimpleNamespace(
+        kind=kind, direction="couple" if is_bond else "a_to_b", site=site,
+        lateral_class=lc, member_index=0, delta_e=0.2, barrier=0.5, rate=10.,
+    )
+    with ReactionWriter(tmp_path, run_id="run-a") as writer:
+        folder = writer.ensure_reaction(reaction, step=0)
+        writer.record(step=1, time_s=0.1, tau_s=0.1, reaction=reaction)
+    original = json.loads((folder / "reaction.json").read_text())
+    events = tmp_path / "events.jsonl"
+    first = events.read_bytes()
+    assert original["rate_energy_bases"] == ["electronic"]
+
+    for label, value in zip(labels, (-9.9, -9.6, -9.15)):
+        setattr(lc, "g_" + label, value)
+    lc.frequencies_ts_ev = [0.06]
+    reaction.delta_e, reaction.barrier, reaction.rate = 0.3, 0.75, 2.
+    with ReactionWriter(tmp_path, run_id="run-a", append=True, checkpoint_step=1) as resumed:
+        assert resumed.ensure_reaction(reaction, step=1) == folder
+        resumed.sync_for_checkpoint()
+        updated = json.loads((folder / "reaction.json").read_text())
+        assert updated["free_energies_ev"] == {"g_" + k: getattr(lc, "g_" + k) for k in labels}
+        assert updated["vibrations"]["transition"]["real_ev"] == [0.06]
+        assert "ΔG=" in updated["description"] and "G‡=" in updated["description"]
+        for field in ("reaction_id", "stats", "last_event", "rate_energy_bases", "discovery_step"):
+            assert updated[field] == original[field]
+        assert events.read_bytes() == first
+        resumed.record(step=2, time_s=0.6, tau_s=0.5, reaction=reaction)
+    assert events.read_bytes().startswith(first)
+    assert [json.loads(line)["rate_energy_basis"] for line in events.read_text().splitlines()] == [
+        "electronic", "free_energy",
+    ]
+    final = json.loads((folder / "reaction.json").read_text())
+    assert final["rate_energy_bases"] == ["electronic", "free_energy"]
+    assert final["stats"] == {"count": 2, "first_step": 1, "last_step": 2}
+    assert final["free_energies_ev"] == updated["free_energies_ev"]
+
+
 def test_reaction_writer_records_diffusion_direction(tmp_path):
     site = SimpleNamespace(iso_class=3, reactant="[O]", member_node_ids=[[1], [2]])
     lateral = SimpleNamespace(
