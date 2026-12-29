@@ -82,7 +82,7 @@ def test_surface_builder_requires_an_explicit_calculator(monkeypatch):
     ("filename", "repeat"),
     [
         ("h2_oxidation_pd111_uma.yaml", 5),
-        ("h2_oxidation_pd100_uma.yaml", 4),
+        ("h2_oxidation_pd100_uma.yaml", 5),
         ("h2_oxidation_pd111_dft.yaml", 4),
         ("co_adsorption_diffusion_cu111_uma.yaml", 4),
         ("all_options.yaml", 4),
@@ -128,7 +128,7 @@ def test_surface_tiling_uses_shortest_in_plane_basis(monkeypatch, facet, shear):
 
     monkeypatch.setattr(slab_module, "SlabGenerator", ShearedSlabGenerator)
     _, atoms = _build_pd_example_surface(facet)
-    repeat = 5 if facet == "111" else 4
+    repeat = 5
     atoms_per_layer = repeat**2
 
     heights, layer_counts = np.unique(
@@ -233,6 +233,7 @@ def test_skew_pd111_o_sites_are_local_and_connectivity_consistent(tolerance):
         verbose=False,
     )
     valid_members_by_coordination = Counter()
+    shared_members_by_coordination = Counter()
     for site in o2_sites:
         coordination = tuple(
             sorted(
@@ -255,8 +256,13 @@ def test_skew_pd111_o_sites_are_local_and_connectivity_consistent(tolerance):
                 positions,
                 nl_mult=constants.neighbor_list_multiplier,
             ) is None
-            valid_members_by_coordination[coordination] += 1
+            if member_cliques[0] and member_cliques[0] == member_cliques[1]:
+                shared_members_by_coordination[coordination] += 1
+            else:
+                valid_members_by_coordination[coordination] += 1
 
+    # Each atop, bridge and hollow can also host a bonded pair on one clique.
+    assert shared_members_by_coordination == {(1, 1): 25, (2, 2): 75, (3, 3): 50}
     assert sum(valid_members_by_coordination.values()) == (1050 if tolerance == 0.4 else 1800)
     assert valid_members_by_coordination[(1, 2)] == (300 if tolerance == 0.4 else 600)
     assert valid_members_by_coordination[(1, 3)] == (0 if tolerance == 0.4 else 300)

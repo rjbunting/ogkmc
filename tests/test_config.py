@@ -524,18 +524,15 @@ def test_all_options_template_lists_every_shared_constant():
 
 
 @pytest.mark.parametrize(
-    ("facet", "miller_index", "min_slab_size", "goal_size"),
+    ("facet", "miller_index", "min_slab_size"),
     [
-        ("111", (1, 1, 1), 8.0, 12.0),
-        ("100", (1, 0, 0), 6.0, 10.0),
+        ("111", (1, 1, 1), 8.0),
+        ("100", (1, 0, 0), 6.0),
     ],
 )
-def test_h2_oxidation_pd_uma_examples_have_expected_size_and_neb_settings(
-    facet,
-    miller_index,
-    min_slab_size,
-    goal_size,
-):
+def test_h2_oxidation_pd_uma_cluster_settings(facet, miller_index, min_slab_size):
+    from ogkmc.workflow.runtime import resolve_channel_runtime
+
     pytest.importorskip("yaml")
     path = (
         Path(__file__).parents[1]
@@ -548,11 +545,22 @@ def test_h2_oxidation_pd_uma_examples_have_expected_size_and_neb_settings(
     assert cfg.structure.composition == "Pd"
     assert cfg.structure.miller_index == miller_index
     assert cfg.structure.min_slab_size == pytest.approx(min_slab_size)
-    assert cfg.structure.goal_x == pytest.approx(goal_size)
-    assert cfg.structure.goal_y == pytest.approx(goal_size)
+    assert cfg.structure.goal_x == cfg.structure.goal_y == 12.0
     assert cfg.structure.extra_kwargs["orthogonalise"] is False
     assert cfg.structure.n_freeze_layers == 2
     assert [reactant.smiles for reactant in cfg.reactants] == ["[H][H]", "O=O"]
+    assert [reactant.partial_pressure_bar for reactant in cfg.reactants] == [1.0, 1.0]
+    assert cfg.free_energy.enabled and cfg.free_energy.include_ts_vibrations
+    assert cfg.kmc.lateral_interactions and cfg.constants.lateral_shells == 0
+    assert cfg.kmc.temperature_k == 300.0
+    assert cfg.kmc.n_steps == 10_000_000 and cfg.kmc.random_seed == 69
+    assert cfg.output.trajectory_dump_every == cfg.checkpoint.every_n_steps == 10
+    run_dir = Path("runs") / path.stem
+    assert Path(cfg.output.dir) == run_dir
+    assert cfg.checkpoint.path_for(cfg.output.dir) == run_dir / "checkpoint.pkl"
+    assert cfg.constants.co_bond_factor == 1.15
+    assert cfg.adsorption.anchor_k_max == 4 and cfg.adsorption.allow_shared_anchor_cliques
+    assert cfg.bond.bond_max_hops == 0 and cfg.bond.include_parent_bridges
     assert cfg.calculator.factory == "fairchem.core.FAIRChemCalculator"
     predictor = cfg.calculator.factory_kwargs["predict_unit"]
     assert predictor["factory"] == (
@@ -575,15 +583,16 @@ def test_h2_oxidation_pd_uma_examples_have_expected_size_and_neb_settings(
     assert cfg.calculator.gpu_device_arg == (
         "predict_unit.factory_kwargs.device"
     )
-    if facet == "111":
-        assert cfg.optimization.neb_optimizer == "anchored"
-        assert cfg.optimization.neb_optimizer_kwargs == {}
-        assert cfg.optimization.neb_band_eval == "images"
-        assert cfg.optimization.neb_climb_optimizer is None
-        assert not cfg.kmc.lateral_interactions
-    else:
-        assert cfg.optimization.neb_band_eval == "batched"
-    assert cfg.optimization.neb_method == "improvedtangent"
+    runtime = resolve_channel_runtime(cfg, [])
+    for channel in (runtime.diffusion, runtime.bond):
+        assert channel.neb_optimizer == "anchored"
+        assert channel.neb_optimizer_kwargs == {}
+        assert channel.neb_band_eval == "images"
+        assert channel.neb_climb_optimizer is None
+        assert channel.neb_method == "improvedtangent"
+        assert channel.interpolation == "idpp" and channel.spring_k == 3.0
+        assert channel.image_spacing == 0.575
+        assert (channel.min_images, channel.max_images) == (3, 40)
 
 
 def test_co_cu111_example_enables_only_intact_co_diffusion_chemistry():

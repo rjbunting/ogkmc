@@ -2,6 +2,10 @@
 # Run with:    ogkmc run example/h2_oxidation_pd111_uma.yaml
 schema_version: "1"
 
+constants:
+  # Include H and O fourfold hollows on Pd(100) and retain both Pd(111) hollows.
+  co_bond_factor: 1.15
+
 output:
   dir: ./runs/h2_oxidation_pd111_uma
   trajectory_dump_every: 10
@@ -42,7 +46,7 @@ reactants:
     partial_pressure_bar: 1.0
     geometry: linear
 
-  # O2 feed; bond dissociation templates produce O* + O* <=> O2.
+  # O2 feed. Bond dissociation templates produce O* + O* <=> O2.
   - smiles: "O=O"
     add_hydrogens: false
     relax_in_gas: true
@@ -60,7 +64,7 @@ reactants:
 # to facebook/UMA, either through huggingface-cli login or HF_TOKEN.
 #
 # This builds four single-worker FAIRChemCalculator instances, each pinned to
-# one GPU. Up to four independent calculations can run concurrently; each NEB
+# one GPU. Up to four independent calculations can run concurrently. Each NEB
 # leases one calculator/GPU for its complete lifecycle.
 calculator:
   factory: fairchem.core.FAIRChemCalculator
@@ -100,16 +104,17 @@ optimization:
   neb_intermediate_minimum_prominence: 0.025
 
 adsorption:
+  anchor_k_max: 4
+  # Allow bonded atoms in one molecule to share an anchor, including H2 atop Pd.
+  allow_shared_anchor_cliques: true
   prune_stable_only: true
   prune_fmax: 0.05
   prune_max_steps: 500
   endpoint_fmax: 0.05
   endpoint_max_steps: 1000
 
-# Disable vibrational corrections for this long GPU debug run. Set enabled:
-# true once the reaction network is behaving as expected.
 free_energy:
-  enabled: false
+  enabled: true
   pressure_bar: 1.0
 
 kmc:
@@ -118,7 +123,7 @@ kmc:
   transmission_coefficient: 1.0
   log_every: 10
   random_seed: 69
-  lateral_interactions: false
+  lateral_interactions: true
 
 diffusion:
   enabled: true
@@ -140,6 +145,8 @@ diffusion:
 bond:
   enabled: true
   bond_max_hops: 0
+  # Allow fragments to retain separate anchors of the adsorbed molecule.
+  include_parent_bridges: true
   bond_types: ["SINGLE", "DOUBLE", "TRIPLE"]
   include_ring_bonds: false
   include_dissociation: true
@@ -148,7 +155,7 @@ bond:
   deduplicate_iso: true
   auto_build_leaf_species: true
 
-  # For gas-fed dissociation (for example H2(g) -> 2H*), first place the
+  # For a gas feed with no surviving molecular site, first place the
   # intact molecule 2.5 Å from the surface. Relax the molecule first,
   # then check all mobile atoms. The precursor is the NEB endpoint.
   # The empty slab plus gas remains the KMC thermodynamic reference.

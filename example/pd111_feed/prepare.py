@@ -14,8 +14,6 @@ def configure(folder, cpu=False, *, connect=False, steps=None):
     # Pin the resolved setting in the run file so future defaults cannot
     # change its interpretation.
     data.setdefault("constants", {}).setdefault("adsorbate_bond_tolerance", BOND_TOLERANCE)
-    # The initial screening run uses bare reaction environments.
-    data["kmc"]["lateral_interactions"] = False
     if steps is not None:
         if type(steps) is not int or steps < 1:
             raise ValueError("steps must be a positive integer")

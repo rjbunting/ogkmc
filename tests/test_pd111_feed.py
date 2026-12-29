@@ -21,13 +21,12 @@ def test_anchored_feed_cfg_is_unseeded_and_routes_both_channels(tmp_path):
     cfg = configure(tmp_path, cpu=True)
     source = Path(__file__).resolve().parents[1] / "example/h2_oxidation_pd111_uma.yaml"
     reference = yaml.safe_load(source.read_text())
-    for field in ("structure", "reactants", "adsorption", "free_energy"):
+    for field in ("structure", "reactants", "adsorption", "free_energy", "kmc"):
         assert cfg[field] == reference[field]
-    assert cfg["kmc"] == {**reference["kmc"], "lateral_interactions": False}
     path = tmp_path / "anchored.yaml"
     path.write_text(yaml.safe_dump(cfg))
     loaded = load_config(path)
-    assert loaded.kmc.lateral_interactions is False
+    assert loaded.kmc.lateral_interactions and loaded.free_energy.enabled
     runtime = resolve_channel_runtime(loaded, [])
     assert load_config(source).constants.adsorbate_bond_tolerance == 1.6
     assert configured_adsorbate_site_kwargs(loaded)["bond_tolerance"] == 1.6
@@ -56,7 +55,7 @@ def test_connection_feed_passes_settings_and_tracks_local_links(tmp_path):
     loaded = load_config(path)
     assert loaded.kmc.n_steps == 3
     assert loaded.checkpoint.every_n_steps == 1
-    assert not loaded.kmc.lateral_interactions
+    assert loaded.kmc.lateral_interactions and loaded.free_energy.enabled
     runtime = resolve_channel_runtime(loaded, [])
     for channel in (runtime.diffusion, runtime.bond):
         assert channel.neb_optimizer_kwargs == {"workflow": "connect"}

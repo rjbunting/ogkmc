@@ -1,7 +1,6 @@
 """Intramolecular shared-site enumeration on different lattices and adsorbates."""
 
 from itertools import combinations
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -226,12 +225,12 @@ def test_opt_in_is_validated_and_affects_checkpoint_compatibility(tmp_path):
     active = make_resume_contract(cfg)
     with pytest.raises(ValueError, match=r"adsorption\.allow_shared_anchor_cliques"):
         verify_resume_contract(RunConfig(), active)
-    base = Path(__file__).resolve().parents[1] / "example" / "h2_oxidation_pd100_uma.yaml"
     bad = tmp_path / "bad.yaml"
     bad.write_text(
-        base.read_text().replace(
-            "adsorption:\n", 'adsorption:\n  allow_shared_anchor_cliques: "yes"\n'
-        )
+        'schema_version: "1"\n'
+        'calculator:\n  import_path: ase.calculators.emt.EMT\n'
+        'reactants:\n  - smiles: "O=O"\n'
+        'adsorption:\n  allow_shared_anchor_cliques: "yes"\n'
     )
     with pytest.raises(ConfigError, match=r"adsorption\.allow_shared_anchor_cliques"):
         load_config(bad)

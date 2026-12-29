@@ -87,7 +87,8 @@ slab surface classification.
 
 ### Fourfold hollows on Pd(100)
 
-The [Pd(100) example](../example/h2_oxidation_pd100_uma.yaml) uses
+The [Pd(100)](../example/h2_oxidation_pd100_uma.yaml) and
+[Pd(111)](../example/h2_oxidation_pd111_uma.yaml) UMA examples use
 `constants.co_bond_factor: 1.15` and `adsorption.anchor_k_max: 4`.
 The four Pd atoms must pass all six pair tests, including the two 3.89 Å
 diagonals. With the ASE radii, a factor of 1.15 allows 3.91 Å for H and
@@ -204,7 +205,7 @@ interval can be bisected once during a climb, followed by ordinary NEB
 and a fresh handoff. A change of endpoints triggers the registered
 intermediate check described below.
 
-The [Pd(111) UMA example](../example/h2_oxidation_pd111_uma.yaml) sets the
+The Pd(100) and Pd(111) UMA examples set the
 image grid, springs, valley settings and force thresholds explicitly.
 For a new campaign, use a fresh output directory. Older input files
 that specify a different optimizer or `workflow: connect` keep that choice.
@@ -980,7 +981,7 @@ For example, O₂ on Pd(100) can bind through two separate Pd pairs. Each O
 can retain its own pair as it moves into a fourfold hollow, even though the
 two final hollows have no common Pd atom.
 
-The [Pd(100) example](../example/h2_oxidation_pd100_uma.yaml) uses
+Both Pd UMA examples use the following settings.
 
 ```yaml
 bond:

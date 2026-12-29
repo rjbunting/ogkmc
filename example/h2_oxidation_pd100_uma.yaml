@@ -3,8 +3,7 @@
 schema_version: "1"
 
 constants:
-  # Both H and O must span the 3.89 Å diagonal of the Pd(100) square.
-  # H sets the lower limit. 1.15 gives 3.910 Å for H and 4.715 Å for O.
+  # Include H and O fourfold hollows on Pd(100) and retain both Pd(111) hollows.
   co_bond_factor: 1.15
 
 output:
@@ -25,11 +24,11 @@ structure:
   miller_index: [1, 0, 0]
   lattice_constant: 3.89
   # For Pd(100), 6.0 Å builds four metal layers. The primitive in-plane
-  # vectors are about 2.75 Å, so 10.0 Å targets tile the slab 4x4.
+  # vectors are about 2.75 Å, so 12.0 Å targets tile the slab 5x5.
   min_slab_size: 6.0
   min_vacuum_size: 12.0
-  goal_x: 10.0
-  goal_y: 10.0
+  goal_x: 12.0
+  goal_y: 12.0
   extra_kwargs:
     orthogonalise: false
   # Freeze the bottom two of the four metal layers.
@@ -44,16 +43,16 @@ reactants:
     relax_in_gas: true
     fmax: 0.05
     max_steps: 500
-    partial_pressure_bar: 10.0
+    partial_pressure_bar: 1.0
     geometry: linear
 
-  # O2 feed; bond dissociation templates produce O* + O* <=> O2.
+  # O2 feed. Bond dissociation templates produce O* + O* <=> O2.
   - smiles: "O=O"
     add_hydrogens: false
     relax_in_gas: true
     fmax: 0.05
     max_steps: 500
-    partial_pressure_bar: 10.0
+    partial_pressure_bar: 1.0
     geometry: linear
     spin: 1.0
 
@@ -65,7 +64,7 @@ reactants:
 # to facebook/UMA, either through huggingface-cli login or HF_TOKEN.
 #
 # This builds four single-worker FAIRChemCalculator instances, each pinned to
-# one GPU. Up to four independent calculations can run concurrently; each NEB
+# one GPU. Up to four independent calculations can run concurrently. Each NEB
 # leases one calculator/GPU for its complete lifecycle.
 calculator:
   factory: fairchem.core.FAIRChemCalculator
@@ -88,39 +87,34 @@ optimization:
     dt: 0.05
     dtmax: 0.5
     maxstep: 0.1
-    downhill_check: true
-  neb_optimizer: fire
-  neb_optimizer_kwargs:
-    dt: 0.05
-    dtmax: 0.5
-    maxstep: 0.05
-    downhill_check: true
-  # Use a fresh MDMin instance after the ordinary band has converged and the
-  # climbing image is enabled.
-  neb_climb_optimizer: mdmin
-  neb_climb_optimizer_kwargs:
-    dt: 0.05
-    maxstep: 0.01
+    downhill_check: false
+  # Both channels refine the segment around the highest-energy image.
+  neb_optimizer: anchored
+  neb_optimizer_kwargs: {}
+  neb_climb_optimizer: null
+  neb_climb_optimizer_kwargs: null
   neb_method: improvedtangent
-  neb_band_eval: batched
-  neb_geometry_guard_multiplier: 3.0
+  neb_band_eval: images
+  neb_geometry_guard_multiplier: 2.0
+  neb_intermediate_check_interval: 5
+  neb_intermediate_minimum_max_candidates: 16
   neb_intermediate_stagnation_steps: 100
   neb_intermediate_max_refinements: 10
-  neb_intermediate_energy_tolerance: 0.001
-  neb_intermediate_minimum_prominence: 0.01
+  neb_intermediate_energy_tolerance: 0.01
+  neb_intermediate_minimum_prominence: 0.025
 
 adsorption:
   anchor_k_max: 4
+  # Allow bonded atoms in one molecule to share an anchor, including H2 atop Pd.
+  allow_shared_anchor_cliques: true
   prune_stable_only: true
   prune_fmax: 0.05
   prune_max_steps: 500
   endpoint_fmax: 0.05
   endpoint_max_steps: 1000
 
-# Disable vibrational corrections for this long GPU debug run. Set enabled:
-# true once the reaction network is behaving as expected.
 free_energy:
-  enabled: false
+  enabled: true
   pressure_bar: 1.0
 
 kmc:
@@ -138,23 +132,20 @@ diffusion:
   prune_by_adsorption_pair: true
   fmax: 0.05
   max_steps: 1000
-  # Dynamically space images by maximum corresponding-atom displacement.
-  # During optimization, a gap above 0.75 Å restores the lowest-force valid
-  # band and halves FIRE dt/dtmax. n_images is the fixed fallback when null.
-  n_images: 8
-  image_spacing: 0.25
-  min_images: 4
-  max_images: 12
-  # CI is skipped if either ordinary directional barrier is below 0.1 eV.
+  # Size the initial band from the largest mapped displacement.
+  n_images: 3
+  image_spacing: 0.575
+  min_images: 3
+  max_images: 40
   climb: true
-  spring_k: 1.0
-  interpolation: linear
+  spring_k: 3.0
+  interpolation: idpp
   persist_neb_path: true
 
 bond:
   enabled: true
   bond_max_hops: 0
-  # Allow each fourfold O to retain its own bridge from the O2 molecule.
+  # Allow fragments to retain separate anchors of the adsorbed molecule.
   include_parent_bridges: true
   bond_types: ["SINGLE", "DOUBLE", "TRIPLE"]
   include_ring_bonds: false
@@ -164,10 +155,10 @@ bond:
   deduplicate_iso: true
   auto_build_leaf_species: true
 
-  # For gas-fed dissociation (for example H2(g) -> 2H*), first place the
-  # intact molecule 2.5 Å from the surface and relax only the molecule while
-  # the slab is fixed. The resulting adsorbed precursor is the NEB endpoint;
-  # empty slab + gas remains the KMC thermodynamic reference.
+  # For a gas feed with no surviving molecular site, first place the
+  # intact molecule 2.5 Å from the surface. Relax the molecule first,
+  # then check all mobile atoms. The precursor is the NEB endpoint.
+  # The empty slab plus gas remains the KMC thermodynamic reference.
   gas_precursor_relax: true
   gas_precursor_distance: 2.5
 
@@ -179,17 +170,13 @@ bond:
 
   neb_fmax: 0.05
   neb_max_steps: 1000
-  # Dynamically choose the band length from the relaxed endpoint distance.
-  # During optimization, a gap above 0.75 Å restores the lowest-force valid
-  # band and halves FIRE dt/dtmax. neb_n_images is the fallback when null.
-  neb_n_images: 8
-  neb_image_spacing: 0.25
-  neb_min_images: 4
-  neb_max_images: 12
-  # CI is skipped if either ordinary directional barrier is below 0.1 eV.
+  neb_n_images: 3
+  neb_image_spacing: 0.575
+  neb_min_images: 3
+  neb_max_images: 40
   neb_climb: true
-  neb_spring_k: 1.0
-  neb_interpolation: linear
+  neb_spring_k: 3.0
+  neb_interpolation: idpp
   atom_matching: auto
   matching_trials: 8
   persist_neb_path: true

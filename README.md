@@ -208,6 +208,21 @@ files are larger FAIR-Chem UMA workflows intended as production-style starting
 points. They require the relevant FAIR-Chem installation, model access, and
 GPU environment.
 
+### Hydrogen oxidation on Pd
+
+The four-GPU UMA examples for [Pd(100)](example/h2_oxidation_pd100_uma.yaml)
+and [Pd(111)](example/h2_oxidation_pd111_uma.yaml) use 5 × 5 slabs with four
+layers, 1 bar each of H₂ and O₂ at 300 K, vibrational free energies and
+lateral interactions. Both use anchored NEB with IDPP interpolation for
+diffusion and bond changes. Each input has its own output and checkpoint
+directory under `runs/`.
+
+Both inputs enable [fourfold site discovery](docs/configuration.md#fourfold-hollows-on-pd100),
+allow bonded atoms to share an anchor and allow dissociation through separate
+anchors of the parent molecule at zero hops. Start in a fresh directory when
+changing the site search. Rerun the same YAML to continue its own checkpoint
+toward ten million events.
+
 ## Documentation
 
 The focused documentation is under [`docs/`](docs/index.md):
