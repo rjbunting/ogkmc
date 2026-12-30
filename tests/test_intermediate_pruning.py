@@ -11,12 +11,14 @@ from ase import Atoms
 
 from ogkmc.io.persistence import ReactionWriter
 from ogkmc.kmc.index import _ReactionIndex
+from ogkmc.reactions.bond import _reclassify_persisted_bond_intermediate
 from ogkmc.reactions.diffusion import (
     DiffusionReaction,
     _reclassify_persisted_diffusion_intermediate,
 )
 from ogkmc.sites.adsorbate import AdsorbateSite
 from ogkmc.sites.bond import (
+    BondReactionLateral,
     BondReactionSite,
     BondReactionTemplate,
     _prune_one_per_adsorption_triple,
@@ -423,6 +425,118 @@ def test_persisted_refinement_is_rechecked_after_network_expansion():
 
     assert lateral.direct_event_status == "composite"
     assert lateral.stable is None
+
+
+@pytest.mark.parametrize("kind", ["diffusion", "bond"])
+@pytest.mark.parametrize(
+    "source", ["identifier", "endpoints", "seed", "reindexed", "unknown", "missing"],
+)
+def test_saved_band_belongs_to_the_original_member_even_if_inactive(kind, source):
+    graph = _surface_graph(5)
+    sites = [_h_site(graph, surface_index=i, node_id=10+i, iso_class=i) for i in range(5)]
+    graph.graph["adsorbate_sites"] = {"[H]": sites}
+
+    def hop(iso, *pairs):
+        return DiffusionSite(
+            "[H]", iso,
+            members=[(sites[a], 0, sites[b], 0) for a, b in pairs],
+            member_node_ids=[([10+a], [10+b]) for a, b in pairs],
+        )
+
+    def bond(iso, *pairs):
+        return BondReactionSite(
+            BondReactionTemplate("[H]", "[H]", "[H][H]"), iso, gas_product=True,
+            members=[(sites[a], 0, sites[b], 0, None, -1) for a, b in pairs],
+            member_node_ids=[([10+a], [10+b], []) for a, b in pairs],
+        )
+
+    if kind == "diffusion":
+        direct = hop(0, (3, 4), (0, 2))
+        graph.graph["diffusion_sites"] = {"[H]": [direct, hop(1, (0, 1)), hop(2, (1, 2))]}
+        lateral = DiffusionLateral(lateral_class=0, stable=True)
+        initial, final = _state(graph, 0), _state(graph, 1)
+        recheck = _reclassify_persisted_diffusion_intermediate
+    else:
+        direct = bond(0, (3, 4), (0, 1))
+        graph.graph["bond_reaction_sites"] = [direct, bond(1, (0, 2))]
+        graph.graph["diffusion_sites"] = {"[H]": [hop(1, (1, 2))]}
+        lateral = BondReactionLateral(lateral_class=0, stable=True)
+        initial, final = _state(graph, 0, 1), _state(graph, 0, 2)
+        recheck = _reclassify_persisted_bond_intermediate
+
+    metadata = _metadata()
+    lateral.direct_event_status = "elementary"
+    lateral.neb_intermediate_refinement = metadata
+    lateral.atoms_neb_refinement_initial = initial
+    lateral.atoms_neb_refinement_final = final
+    if source == "identifier":
+        metadata["source_member_id"] = list(member_identifier(direct, 1))
+    if source in ("reindexed", "unknown"):
+        metadata["source_member_id"] = ["old-site", "old-member"]
+    if source in ("endpoints", "reindexed"):
+        if kind == "diffusion":
+            lateral.atoms_a, lateral.atoms_b = initial, _state(graph, 2)
+        else:
+            lateral.atoms_ab = initial
+    if source == "seed":
+        lateral._warm_start_member_index = 1
+
+    # Member 0 triggers rechecking the shared rate, but the band came from
+    # member 1. Never infer the origin from the shortened band alone.
+    unverified = source in ("unknown", "missing")
+    recheck(graph, direct, 1 if unverified else 0, lateral, nl_mult=1.25)
+    if unverified:
+        assert lateral.direct_event_status == "elementary"
+        assert lateral.stable is True
+    else:
+        assert lateral.direct_event_status == "composite"
+        assert lateral.direct_event_certificate["original_member_id"] == list(
+            member_identifier(direct, 1)
+        )
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize(
+    "history", ["retained", "original", "gap", "different_segment", "other_member", "stale"],
+)
+def test_recheck_tracks_interior_minimum_retained_as_a_later_endpoint(side, history):
+    graph = _surface_graph(3)
+    a, mid, b = [_h_site(graph, surface_index=i, node_id=10+i, iso_class=i) for i in range(3)]
+    direct = _hop(0, a, b, [0])
+    graph.graph["adsorbate_sites"] = {"[H]": [a, mid, b]}
+    graph.graph["diffusion_sites"] = {"[H]": [direct, _hop(1, a, mid, [0]), _hop(2, mid, b, [0])]}
+    # The first split discovers mid. The second split keeps that end of
+    # the shortened band and changes only the opposite end.
+    first = dict(_metadata(left=0, right=4), refinement_index=1, trigger="valley")
+    last = dict(_metadata(left=0, right=4), refinement_index=2, trigger="confirm")
+    if history != "original":
+        first[f"{side}_state_image_index"] = 2
+    if history == "gap":
+        first["refinement_index"] = 0
+    if history == "different_segment":
+        first["other_segments_refined"] = True
+    if history == "other_member":
+        first["source_member_id"] = ["different-site", "different-member"]
+    last["right_state_image_index" if side == "left" else "left_state_image_index"] = 3
+    lateral = DiffusionLateral(
+        lateral_class=0, stable=True, direct_event_status="elementary",
+        neb_intermediate_refinement=dict(last, refinement_count=2),
+        neb_intermediate_refinement_history=[first, last],
+        atoms_neb_refinement_initial=_state(graph, 1 if side == "left" else 0),
+        atoms_neb_refinement_final=_state(graph, 1 if side == "right" else 2),
+    )
+    if history == "stale":
+        last["stalled_profile_energies_ev"] = [0.0, 0.1, 1.0, 0.5, 0.2]
+
+    _reclassify_persisted_diffusion_intermediate(graph, direct, 0, lateral, nl_mult=1.25)
+
+    if history == "retained":
+        assert lateral.direct_event_status == "composite"
+        assert lateral.direct_event_certificate["refinement_side"] == side
+        assert lateral.direct_event_certificate["intermediate_image_index"] == 2
+        assert lateral.direct_event_certificate["trigger"] == "valley"
+    else:
+        assert lateral.direct_event_status == "elementary"
 
 
 def test_bond_intermediate_matches_alternative_ab_pair_with_same_product():

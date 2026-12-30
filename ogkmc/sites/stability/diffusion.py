@@ -127,6 +127,7 @@ from ogkmc.sites.stability.neb import (
     resolve_neb_image_count,
     run_neb,
 )
+from ogkmc.sites.identity import member_identifier
 from ogkmc.sites.stability.intermediate_pruning import (
     CompositeDirectEventDetected,
     DIRECT_EVENT_ELEMENTARY,
@@ -1550,6 +1551,7 @@ def check_diffusion_stability(
                         cached_initial,
                         cached_final,
                         cached_refinement,
+                        saved_lateral=lateral_class,
                         n_slab=n_slab,
                         n_lateral=n_lat,
                         n_reacting=n_mig,
@@ -1844,7 +1846,7 @@ def check_diffusion_stability(
             lateral_class,
             refinement_initial,
             refinement_final,
-            metadata,
+            {**metadata, "source_member_id": list(member_identifier(diffusion_site, member_index))},
             certificate,
         )
         return certificate is None
@@ -1941,6 +1943,7 @@ def check_diffusion_stability(
     lateral_class.neb_intermediate_refinement = (
         {
             "performed": True,
+            "source_member_id": list(member_identifier(diffusion_site, member_index)),
             "policy": neb_refinement_policy(neb_optimizer, neb_optimizer_kwargs),
             "refinement_count": neb_result.intermediate_refinement_count,
             "max_refinements": neb_result.intermediate_max_refinements,

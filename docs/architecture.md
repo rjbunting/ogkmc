@@ -118,8 +118,13 @@ handles survive checkpoint copying and allow dynamic discovery to recognize a
 reconstructed site without using a Python object address. When the network
 expands, OGKMC appends only new leaves to the reaction-rate index. Before the
 next draw it rechecks active diffusion and bond classes with saved intermediate
-geometries against the updated network. If newly registered steps explain a
-direct event, all members of that direct class lose their rates. This check
+geometries against the updated network. Each saved NEB refinement identifies
+the member that supplied its coordinates, even when a different member now
+uses the shared rate. For older records OGKMC can recover that placement
+from the original endpoints. If a later split keeps one end of a shortened
+band, the recheck follows its saved history back to the split that first
+found that minimum. If newly registered steps explain a direct event,
+all members of that direct class lose their rates. This check
 uses stored structures and requires no new barrier search. The segment tree
 expands only when it runs out of capacity.
 

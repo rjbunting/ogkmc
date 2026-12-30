@@ -230,6 +230,7 @@ def _reclassify_persisted_bond_intermediate(
         n_lateral=int(n_lateral),
         n_reacting=int(n_reacting),
         nl_mult=float(nl_mult),
+        saved_lateral=lateral_class,
     )
     if certificate is not None:
         mark_composite_direct_event(lateral_class, certificate)

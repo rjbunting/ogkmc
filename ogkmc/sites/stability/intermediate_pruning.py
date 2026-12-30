@@ -28,7 +28,7 @@ from ogkmc.sites.stability.transition_energy import stored_peak_is_valid
 
 DIRECT_EVENT_ELEMENTARY = "elementary"
 DIRECT_EVENT_COMPOSITE = "composite"
-INTERMEDIATE_PRUNING_POLICY = "materialized_component_exact_v2"
+INTERMEDIATE_PRUNING_POLICY = "materialized_component_exact_v3"
 
 
 class CompositeDirectEventDetected(RuntimeError):
@@ -220,36 +220,118 @@ def _same_endpoint(observed: nx.Graph, expected: nx.Graph) -> bool:
     return nx.is_isomorphic(observed, expected, node_match=node_match)
 
 
+def _refinement_source(
+    G: nx.Graph,
+    site: Any,
+    member_index: int,
+    metadata: dict[str, Any],
+    saved_lateral: Any | None,
+    *,
+    n_slab: int,
+    n_lateral: int,
+    n_reacting: int,
+    nl_mult: float,
+) -> int | None:
+    """Use the placement that supplied the band, even if it is no longer active.
+
+    A lateral class shares rates across members. Its saved coordinates still
+    refer to one set of substrate atoms. Recover older or reindexed records
+    from the original endpoints, never from the shortened segment.
+    """
+    source = metadata.get("source_member_id")
+    if isinstance(source, (list, tuple)) and len(source) == 2:
+        identifier = tuple(source)
+        for i in range(len(site.member_node_ids)):
+            if member_identifier(site, i) == identifier:
+                return i
+    if saved_lateral is None:
+        try:
+            index = int(member_index)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return index if source is None and 0 <= index < len(site.members) else None
+
+    bond = hasattr(site, "template")
+    fields: tuple[str, ...] = ("atoms_a", "atoms_b")
+    if bond:
+        fields = ("atoms_ab",) if getattr(site, "gas_product", False) else ("atoms_ab", "atoms_c")
+    states = [getattr(saved_lateral, name, None) for name in fields]
+    if not all(isinstance(state, Atoms) for state in states):
+        # Some older checkpoints kept a seed member but no endpoint frames.
+        seed = getattr(saved_lateral, "_warm_start_member_index", None)
+        if source is None and isinstance(seed, int) and 0 <= seed < len(site.members):
+            return seed
+        return 0 if source is None and len(site.members) == 1 else None
+
+    observed = []
+    for atoms in states:
+        state = _observed_graph(
+            G, atoms, n_slab=n_slab, n_lateral=n_lateral,
+            n_reacting=n_reacting, nl_mult=nl_mult,
+        )
+        if state is None:
+            return None
+        observed.append(state)
+    match = None
+    for index, nodes in enumerate(site.member_node_ids):
+        expected = ([*nodes[0], *nodes[1]], nodes[2]) if bond else nodes
+        if all(
+            _same_endpoint(state, _expected_graph(G, ids))
+            for state, ids in zip(observed, expected)
+        ):
+            if match is not None:
+                return None
+            match = index
+    return match
+
+
 def _interior_refinements(
     refinement_initial: Atoms,
     refinement_final: Atoms,
     metadata: dict[str, Any],
-) -> list[tuple[str, int, Atoms]]:
-    energies = list(metadata.get("stalled_profile_energies_ev") or [])
-    if len(energies) < 3:
-        return []
-    candidates = (
-        (
-            "left",
-            metadata.get("left_state_image_index"),
-            refinement_initial,
-        ),
-        (
-            "right",
-            metadata.get("right_state_image_index"),
-            refinement_final,
-        ),
-    )
-    out: list[tuple[str, int, Atoms]] = []
-    for side, raw_index, atoms in candidates:
-        if raw_index is None:
-            continue
-        try:
-            index = int(raw_index)
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if 0 < index < len(energies) - 1:
-            out.append((side, index, atoms))
+    saved_lateral: Any | None,
+) -> list[tuple[str, int, Atoms, dict[str, Any]]]:
+    """Trace each surviving minimum to the split that introduced it.
+
+    Image indices are local to a segment. A minimum found inside the first
+    band may be image zero or the last image of every subsequent band. Only
+    follow consecutive splits of a single interval, and stop as soon as
+    that side changed. Earlier, discarded geometries cannot prove a route.
+    """
+    chain = [metadata]
+    count = metadata.get("refinement_count")
+    history = getattr(saved_lateral, "neb_intermediate_refinement_history", None)
+    if (
+        isinstance(history, (list, tuple)) and isinstance(count, int)
+        and 1 < count <= len(history)
+        and not metadata.get("other_segments_refined")
+    ):
+        steps = history[-count:]
+        final_keys = (
+            "left_state_image_index", "right_state_image_index",
+            "stalled_profile_energies_ev",
+        )
+        if all(
+            isinstance(step, dict) and step.get("refinement_index") == i
+            and not step.get("other_segments_refined")
+            and step.get("source_member_id") == metadata.get("source_member_id")
+            for i, step in enumerate(steps, start=1)
+        ) and all(steps[-1].get(k) == metadata.get(k) for k in final_keys):
+            chain.extend(reversed(steps[:-1]))
+
+    out = []
+    for side, atoms in (("left", refinement_initial), ("right", refinement_final)):
+        for step in chain:
+            last = len(step.get("stalled_profile_energies_ev") or []) - 1
+            try:
+                index = int(step[f"{side}_state_image_index"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                break
+            if 0 < index < last:
+                out.append((side, index, atoms, step))
+                break
+            if last < 2 or index != (0 if side == "left" else last):
+                break
     return out
 
 
@@ -272,27 +354,33 @@ def classify_diffusion_intermediate(
     n_lateral: int,
     n_reacting: int,
     nl_mult: float,
+    saved_lateral: Any | None = None,
 ) -> dict[str, Any] | None:
     """Prove that a direct hop contains a registered diffusion placement."""
+    source = _refinement_source(
+        G, diffusion_site, member_index, metadata, saved_lateral, n_slab=n_slab,
+        n_lateral=n_lateral, n_reacting=n_reacting, nl_mult=nl_mult,
+    )
+    if source is None:
+        return None
     try:
-        site_a, member_a, site_b, member_b = diffusion_site.members[
-            int(member_index)
-        ]
+        site_a, member_a, site_b, member_b = diffusion_site.members[source]
     except (IndexError, TypeError, ValueError):
         return None
     original = {
         _placement_key(site_a, member_a),
         _placement_key(site_b, member_b),
     }
-    original_id = member_identifier(diffusion_site, int(member_index))
+    original_id = member_identifier(diffusion_site, source)
     physical = _MatchedPlacements(G)
     physical.key(site_a, member_a)
     physical.key(site_b, member_b)
 
-    for side, image_index, atoms in _interior_refinements(
+    for side, image_index, atoms, split in _interior_refinements(
         refinement_initial,
         refinement_final,
         metadata,
+        saved_lateral,
     ):
         observed = _observed_graph(
             G,
@@ -347,8 +435,8 @@ def classify_diffusion_intermediate(
             "component_member_ids": sorted(components),
             "refinement_side": side,
             "intermediate_image_index": int(image_index),
-            "source_stage": metadata.get("source_stage"),
-            "trigger": metadata.get("trigger"),
+            "source_stage": split.get("source_stage"),
+            "trigger": split.get("trigger"),
         }
     return None
 
@@ -524,17 +612,24 @@ def classify_bond_intermediate(
     n_lateral: int,
     n_reacting: int,
     nl_mult: float,
+    saved_lateral: Any | None = None,
 ) -> dict[str, Any] | None:
     """Prove diffusion-before/after-barrier through an alternative site pair."""
+    source = _refinement_source(
+        G, bond_site, member_index, metadata, saved_lateral, n_slab=n_slab,
+        n_lateral=n_lateral, n_reacting=n_reacting, nl_mult=nl_mult,
+    )
+    if source is None:
+        return None
     try:
-        original_member = bond_site.members[int(member_index)]
+        original_member = bond_site.members[source]
     except (IndexError, TypeError, ValueError):
         return None
     original_ab = _ab_key(original_member)
     original_c = _c_key(original_member)
     physical = _MatchedPlacements(G)
     original_pose = physical.bond_key(original_member)
-    original_id = member_identifier(bond_site, int(member_index))
+    original_id = member_identifier(bond_site, source)
     candidates = [
         site
         for site in (G.graph.get("bond_reaction_sites", []) or [])
@@ -546,10 +641,11 @@ def classify_bond_intermediate(
         and site_identifier(site) != original_id[0]
     ]
 
-    for side, image_index, atoms in _interior_refinements(
+    for side, image_index, atoms, split in _interior_refinements(
         refinement_initial,
         refinement_final,
         metadata,
+        saved_lateral,
     ):
         observed = _observed_graph(
             G,
@@ -643,8 +739,8 @@ def classify_bond_intermediate(
             **details,
             "refinement_side": side,
             "intermediate_image_index": int(image_index),
-            "source_stage": metadata.get("source_stage"),
-            "trigger": metadata.get("trigger"),
+            "source_stage": split.get("source_stage"),
+            "trigger": split.get("trigger"),
         }
     return None
 

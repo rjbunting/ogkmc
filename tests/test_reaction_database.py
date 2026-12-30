@@ -1184,6 +1184,7 @@ def test_neb_reactions_write_required_states_and_optional_path(
                 "policy": "highest_peak_nearest_minima_iterative_v3",
                 "refinement_count": 2,
                 "max_refinements": 10,
+                "source_member_id": ["site:test", "member:original"],
                 "trigger": "geometry_rollback",
                 "source_stage": "CI-NEB",
                 "checkpoint_fmax_ev_per_ang": 0.2,
@@ -1222,6 +1223,9 @@ def test_neb_reactions_write_required_states_and_optional_path(
     assert lateral.neb_intermediate_refinement["trigger"] == "geometry_rollback"
     assert lateral.neb_intermediate_refinement["refinement_count"] == 2
     assert lateral.neb_intermediate_refinement["max_refinements"] == 10
+    assert lateral.neb_intermediate_refinement["source_member_id"] == [
+        "site:test", "member:original",
+    ]
     assert lateral.neb_intermediate_refinement["source_stage"] == "CI-NEB"
     assert lateral.neb_intermediate_refinement["checkpoint_fmax_ev_per_ang"] == pytest.approx(0.2)
     assert lateral.neb_intermediate_refinement["checkpoint_optimizer_steps"] == 12
