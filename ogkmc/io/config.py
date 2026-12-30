@@ -370,8 +370,8 @@ class BondCfg:
     # These options control bond-site pruning.
     #: BFS depth for the triple ego-graph used by Stage-2 iso-class pruning.
     pair_n_shells:           int  = BOND_PAIR_N_SHELLS
-    #: Stage 2 — keep the smallest-ego class per adsorption triple, selecting
-    #: parent bridges separately when enabled.
+    #: Stage 2 keeps compact arrangements and their molecular orientations,
+    #: selecting parent bridges separately when enabled.
     prune_by_triple:         bool = BOND_PRUNE_BY_TRIPLE
     #: Stage 1 — drop iso-classes whose A+B endpoint is bond-changing-
     #: unstable under a calculator relaxation (i.e. the reaction is not

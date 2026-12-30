@@ -15,17 +15,20 @@ import json
 from typing import Any, Iterable
 
 import networkx as nx
+import numpy as np
 from ase import Atoms
 from ase.neighborlist import NeighborList, natural_cutoffs
 
-from ogkmc.sites.identity import member_identifier
 from ogkmc.io.atoms import copy_atoms_with_results
+from ogkmc.sites.anchors import _effective_pbc
+from ogkmc.sites.identity import SiteMemberId, member_identifier, site_identifier
+from ogkmc.sites.placement import same_placement
 from ogkmc.sites.stability.transition_energy import stored_peak_is_valid
 
 
 DIRECT_EVENT_ELEMENTARY = "elementary"
 DIRECT_EVENT_COMPOSITE = "composite"
-INTERMEDIATE_PRUNING_POLICY = "materialized_component_exact_v1"
+INTERMEDIATE_PRUNING_POLICY = "materialized_component_exact_v2"
 
 
 class CompositeDirectEventDetected(RuntimeError):
@@ -62,6 +65,57 @@ def _identifier_payload(identifier: tuple[str, str]) -> list[str]:
 
 def _placement_key(site: Any, member_index: int) -> tuple[str, str]:
     return member_identifier(site, int(member_index))
+
+
+class _MatchedPlacements:
+    """Compare matching members without changing the network's concrete IDs.
+
+    Older or externally materialized networks may contain both atom orders
+    of a molecular pose. Group these only for the ambiguity test. Component
+    connectivity and certificates always refer to actual registered members.
+    """
+
+    def __init__(self, graph: nx.Graph):
+        self.graph = graph
+        self.representatives: dict[str, list[int]] = {}
+
+    def key(self, site: Any, index: int) -> SiteMemberId:
+        key = _placement_key(site, index)
+        members = getattr(site, "member_node_ids", ())
+        if not 0 <= index < len(members):
+            return key
+        nodes = members[index]
+        if len(nodes) < 2:
+            return key
+        representatives = self.representatives.setdefault(key[0], [])
+        for other in representatives:
+            if index == other or self._same_pose(members[other], nodes):
+                return _placement_key(site, other)
+        representatives.append(index)
+        return key
+
+    def bond_key(self, member: tuple) -> tuple:
+        a, ia, b, ib, c, ic = member
+        ab = tuple(sorted((self.key(a, ia), self.key(b, ib))))
+        return ab, self.key(c, ic) if c is not None and ic >= 0 else None
+
+    def _same_pose(self, left: list[int], right: list[int]) -> bool:
+        graph = self.graph
+        if any(
+            n not in graph or graph.nodes[n].get("position") is None
+            for n in (*left, *right)
+        ):
+            return False
+        cell = np.asarray(graph.graph.get("cell", np.zeros((3, 3))), dtype=float)
+        pbc = _effective_pbc(graph, cell)
+        return same_placement(
+            graph, left, right,
+            [graph.nodes[n].get("clique") for n in left],
+            [graph.nodes[n].get("clique") for n in right],
+            np.asarray([graph.nodes[n]["position"] for n in left]),
+            np.asarray([graph.nodes[n]["position"] for n in right]),
+            cell, pbc,
+        )
 
 
 def _ordered_nodes(G: nx.Graph, node_ids: Iterable[int]) -> list[int]:
@@ -230,12 +284,10 @@ def classify_diffusion_intermediate(
         _placement_key(site_a, member_a),
         _placement_key(site_b, member_b),
     }
-    component_sites = list(
-        (G.graph.get("diffusion_sites", {}) or {}).get(
-            diffusion_site.reactant,
-            (),
-        )
-    )
+    original_id = member_identifier(diffusion_site, int(member_index))
+    physical = _MatchedPlacements(G)
+    physical.key(site_a, member_a)
+    physical.key(site_b, member_b)
 
     for side, image_index, atoms in _interior_refinements(
         refinement_initial,
@@ -252,7 +304,7 @@ def classify_diffusion_intermediate(
         )
         if observed is None:
             continue
-        matches: dict[tuple[str, str], tuple[Any, int]] = {}
+        matches: dict[SiteMemberId, list[SiteMemberId]] = {}
         for candidate_site in _adsorbate_sites_for(
             G,
             diffusion_site.reactant,
@@ -264,41 +316,33 @@ def classify_diffusion_intermediate(
                 if key in original:
                     continue
                 if _same_endpoint(observed, _expected_graph(G, node_ids)):
-                    matches[key] = (candidate_site, candidate_member)
+                    pose = physical.key(candidate_site, candidate_member)
+                    if pose not in original:
+                        matches.setdefault(pose, []).append(key)
         # A geometric minimum must identify one physical placement uniquely.
         if len(matches) != 1:
             continue
-        intermediate_key = next(iter(matches))
-        components: list[list[str]] = []
-        connected_original: set[tuple[str, str]] = set()
-        for candidate_diffusion in component_sites:
-            for candidate_member, member in enumerate(candidate_diffusion.members):
-                candidate_pair = {
-                    _placement_key(member[0], member[1]),
-                    _placement_key(member[2], member[3]),
-                }
-                if intermediate_key in candidate_pair and candidate_pair & original:
-                    connected_original.update(candidate_pair & original)
-                    components.append(
-                        _identifier_payload(
-                            member_identifier(
-                                candidate_diffusion,
-                                candidate_member,
-                            )
-                        )
-                    )
-        # Removing A->B is safe only when the KMC network already contains
-        # both replacement hops A->I and I->B.
-        if connected_original != original:
+        # Both hops must go through the same concrete member. Two disconnected
+        # copies of a pose cannot supply one leg each.
+        for intermediate_key in next(iter(matches.values())):
+            legs = [
+                _diffusion_component_members(
+                    G, endpoint, intermediate_key, diffusion_site.reactant,
+                    exclude_site_id=original_id[0],
+                )
+                for endpoint in original
+            ]
+            if all(legs):
+                components = list(itertools.chain.from_iterable(legs))
+                break
+        else:
             continue
         return {
             "policy": INTERMEDIATE_PRUNING_POLICY,
             "classification": DIRECT_EVENT_COMPOSITE,
             "channel": "diffusion",
             "reason": "registered_intermediate_diffusion_placement",
-            "original_member_id": _identifier_payload(
-                member_identifier(diffusion_site, int(member_index))
-            ),
+            "original_member_id": _identifier_payload(original_id),
             "intermediate_placement_id": _identifier_payload(intermediate_key),
             "component_member_ids": sorted(components),
             "refinement_side": side,
@@ -371,7 +415,7 @@ def intermediate_pruning_network_signature(
     else:
         raise ValueError(f"unsupported pruning channel {channel!r}")
     encoded = json.dumps(
-        sorted(identifiers),
+        [INTERMEDIATE_PRUNING_POLICY, sorted(identifiers)],
         separators=(",", ":"),
         ensure_ascii=True,
     ).encode("utf-8")
@@ -398,6 +442,8 @@ def _diffusion_component_members(
     left: tuple[str, str],
     right: tuple[str, str],
     smiles: str,
+    *,
+    exclude_site_id: str | None = None,
 ) -> list[list[str]]:
     target = {left, right}
     found: list[list[str]] = []
@@ -405,6 +451,9 @@ def _diffusion_component_members(
     if not isinstance(sites_by_smiles, dict):
         return found
     for diffusion_site in sites_by_smiles.get(smiles, ()) or ():
+        # Symmetry-related members can share the very rate we would disable.
+        if exclude_site_id is not None and site_identifier(diffusion_site) == exclude_site_id:
+            continue
         for member_index, member in enumerate(diffusion_site.members):
             pair = {
                 _placement_key(member[0], member[1]),
@@ -483,6 +532,8 @@ def classify_bond_intermediate(
         return None
     original_ab = _ab_key(original_member)
     original_c = _c_key(original_member)
+    physical = _MatchedPlacements(G)
+    original_pose = physical.bond_key(original_member)
     original_id = member_identifier(bond_site, int(member_index))
     candidates = [
         site
@@ -490,6 +541,9 @@ def classify_bond_intermediate(
         if _template_key(site.template) == _template_key(bond_site.template)
         and bool(getattr(site, "gas_product", False))
         == bool(getattr(bond_site, "gas_product", False))
+        # Require an independent bond class. Suppression applies to the
+        # lateral class shared by symmetry-equivalent members.
+        and site_identifier(site) != original_id[0]
     ]
 
     for side, image_index, atoms in _interior_refinements(
@@ -507,36 +561,18 @@ def classify_bond_intermediate(
         )
         if observed is None:
             continue
-        routes: dict[tuple[Any, ...], list[list[str]]] = {}
-        route_details: dict[tuple[Any, ...], dict[str, Any]] = {}
+        routes: dict[tuple, dict[str, Any]] = {}
         for candidate_site in candidates:
             for candidate_index, member in enumerate(candidate_site.members):
-                candidate_id = member_identifier(candidate_site, candidate_index)
-                if candidate_id == original_id:
-                    continue
                 candidate_ab = _ab_key(member)
                 candidate_c = _c_key(member)
-                a_nodes = member[0].member_node_ids[int(member[1])]
-                b_nodes = member[2].member_node_ids[int(member[3])]
-                ab_matches = _same_endpoint(
-                    observed,
-                    _expected_graph(G, [*a_nodes, *b_nodes]),
-                )
-                c_matches = False
-                if member[4] is not None and int(member[5]) >= 0:
-                    c_nodes = member[4].member_node_ids[int(member[5])]
-                    c_matches = _same_endpoint(
-                        observed,
-                        _expected_graph(G, c_nodes),
-                    )
-
                 changed_side: str | None = None
                 diffusion_components: list[list[str]] | None = None
-                if (
-                    ab_matches
-                    and candidate_ab != original_ab
-                    and candidate_c == original_c
-                ):
+                if candidate_ab != original_ab and candidate_c == original_c:
+                    a_nodes = member[0].member_node_ids[int(member[1])]
+                    b_nodes = member[2].member_node_ids[int(member[3])]
+                    if not _same_endpoint(observed, _expected_graph(G, [*a_nodes, *b_nodes])):
+                        continue
                     changed_side = "ab"
                     diffusion_components = _diffusion_links_for_changed_placements(
                         G,
@@ -550,10 +586,13 @@ def classify_bond_intermediate(
                         ],
                     )
                 elif (
-                    c_matches
+                    candidate_c is not None
                     and candidate_c != original_c
                     and candidate_ab == original_ab
                 ):
+                    c_nodes = member[4].member_node_ids[int(member[5])]
+                    if not _same_endpoint(observed, _expected_graph(G, c_nodes)):
+                        continue
                     changed_side = "c"
                     if original_member[4] is not None and member[4] is not None:
                         diffusion_components = (
@@ -565,15 +604,13 @@ def classify_bond_intermediate(
                         )
                 if changed_side is None or not diffusion_components:
                     continue
-                route_key = (
-                    tuple(sorted(candidate_ab)),
-                    candidate_c,
-                    changed_side,
-                )
-                routes.setdefault(route_key, []).append(
-                    _identifier_payload(candidate_id)
-                )
-                route_details[route_key] = {
+                # Only collapse label swaps after proving the two connected
+                # components. Keep one complete, concrete witness per route.
+                pose = physical.bond_key(member)
+                if pose == original_pose or pose in routes:
+                    continue
+                candidate_id = member_identifier(candidate_site, candidate_index)
+                routes[pose] = {
                     "changed_endpoint": changed_side,
                     "diffusion_component_member_ids": diffusion_components,
                     "bond_component_member_ids": [
@@ -593,12 +630,7 @@ def classify_bond_intermediate(
         # independently resembles a known reaction member.
         if len(routes) != 1:
             continue
-        route_key = next(iter(routes))
-        bond_components = sorted(routes[route_key])
-        diffusion_components = route_details[route_key][
-            "diffusion_component_member_ids"
-        ]
-        route_details[route_key]["bond_component_member_ids"] = bond_components
+        details = next(iter(routes.values()))
         return {
             "policy": INTERMEDIATE_PRUNING_POLICY,
             "classification": DIRECT_EVENT_COMPOSITE,
@@ -606,9 +638,9 @@ def classify_bond_intermediate(
             "reason": "registered_alternative_bond_endpoint",
             "original_member_id": _identifier_payload(original_id),
             "component_member_ids": sorted(
-                [*bond_components, *diffusion_components]
+                details["bond_component_member_ids"] + details["diffusion_component_member_ids"]
             ),
-            **route_details[route_key],
+            **details,
             "refinement_side": side,
             "intermediate_image_index": int(image_index),
             "source_stage": metadata.get("source_stage"),

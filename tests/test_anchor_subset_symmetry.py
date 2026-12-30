@@ -8,7 +8,31 @@ import numpy as np
 from ogkmc.sites.adsorbate import (
     _inequivalent_anchor_subsets, _orbit_id_of, find_adsorbate_sites,
 )
+from ogkmc.sites.placement import same_placement
 from ogkmc.species.reactant import build_reactant
+
+
+def test_relabeling_requires_one_bond_preserving_map_for_the_whole_pose():
+    ring = nx.cycle_graph(4)
+    nx.set_node_attributes(ring, "C", "element")
+    cell = np.array([[5., 0., 0.], [2.5, 4., 0.], [0., 0., 15.]])
+    positions = np.array([[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]])
+    cliques = [frozenset({0}), frozenset({1}), None, None]
+
+    def same(order, shift=0.):
+        trial = positions[order].copy()
+        trial[0] += cell[1]
+        trial[order.index(3), 2] += shift
+        return same_placement(
+            ring, range(4), range(4), cliques, [cliques[i] for i in order],
+            positions, trial, cell, np.array([True, True, False]),
+        )
+
+    assert same([1, 0, 3, 2])
+    assert not same([1, 0, 2, 3])  # Same individual orbits, broken ring adjacency.
+    assert not same([1, 0, 3, 2], shift=.1)  # Different unanchored pose.
+    ring.edges[0, 3]["bond_order"] = 2
+    assert not same([1, 0, 3, 2])
 
 
 def test_default_search_includes_off_center_oxygen_pair_on_neighboring_pd_tops():

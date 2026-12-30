@@ -26,6 +26,31 @@ def _sites(graph, reactant, factor):
     )
 
 
+@pytest.mark.parametrize("builder, pairs", [(fcc100, 32), (fcc111, 48)])
+@pytest.mark.parametrize("smiles, multiplicity", [
+    ("O=O", 1), ("N#N", 1), ("[14N]#[15N]", 2), ("[C-]#[O+]", 2),
+])
+def test_neighboring_tops_count_physical_molecules_once(builder, pairs, smiles, multiplicity):
+    graph = _graph(builder)
+    molecule = build_reactant(smiles, add_hydrogens=False, relax=False)
+    molecule.atoms.set_distance(0, 1, 1.2)
+    sites = find_adsorbate_sites(
+        graph, molecule, anchor_k_max=1, bond_tolerance=1.7,
+        include_partial=False, allow_shared_anchor_cliques=False,
+        n_shells_anchor=1, n_shells_pair=1, prune_stable_only=False,
+    )
+    # All nearest-neighbor pairs on a 4x4 periodic square or triangular layer.
+    counts = Counter(
+        tuple(sorted(next(iter(c)) for c in member))
+        for site in sites for member in site.members
+    )
+    assert len(counts) == pairs
+    assert set(counts.values()) == {multiplicity}
+    assert sum(d.get("type") == "adsorbate" for _, d in graph.nodes(data=True)) == (
+        2 * pairs * multiplicity
+    )
+
+
 @pytest.fixture
 def pd100_site_kwargs():
     path = Path(__file__).resolve().parents[1] / "example/h2_oxidation_pd100_uma.yaml"

@@ -123,6 +123,11 @@ direct event, all members of that direct class lose their rates. This check
 uses stored structures and requires no new barrier search. The segment tree
 expands only when it runs out of capacity.
 
+Resuming restores the placement and reaction lists stored in the checkpoint.
+Start a fresh run in a separate output directory to regenerate those lists
+after a change to site enumeration or pruning. A restart keeps the previous
+placement multiplicities and the existing event order.
+
 New checkpoints store `reaction_site_order` as a sequence of stable site IDs.
 With member order fixed within each site, this restores the same cumulative
 rate intervals after expansions that interleave different reaction channels.
@@ -198,9 +203,16 @@ image and continues only within that interval. This can repeat when a
 new minimum appears. The same rule applies to bond changes.
 
 At each split the channel classifier checks the registered placements and
-component events. A proven composite suppresses the direct event. When the
-network has no proven replacement, a converged segment on the classified
-pair supplies the transition energy. The rate calculation keeps the original
+component events. It treats identical poses related by atom relabeling as
+one possible intermediate. A diffusion path needs both hops through the
+same registered member. A bond path needs an alternative bond reaction
+and the diffusion steps connecting its changed endpoint to the original
+placement. Each replacement step must be independent of the direct
+reaction class because its members can share the rate being suppressed.
+Distinct matching poses remain ambiguous. A proven composite suppresses
+the direct event. When the network has no proven replacement, a converged
+segment on the classified pair supplies the transition energy. The rate
+calculation keeps the original
 endpoints. Both directions use one effective transition-state level with the
 rate floor. A bare call without the classifier withholds a shortened path.
 Lateral graph matching preserves the ordered A/B endpoint roles of cached

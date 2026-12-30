@@ -1146,10 +1146,8 @@ def expand_bond_sites_for_new_species(
                 verbose             = verbose,
             )
 
-            # Stage-1 calculator-based stability prune of the freshly
-            # enumerated iso-classes; followed by a re-application of the
-            # iso-class triple prune so the surviving set stays
-            # one-per-triple.
+            # As in initial discovery, screen stability before selecting
+            # compact arrangements and their molecular orientations.
             if (
                 bond_prune_with_calculator
                 and calculator is not None

@@ -19,8 +19,12 @@ from ogkmc.sites.adsorbate import AdsorbateSite
 from ogkmc.sites.bond import (
     BondReactionSite,
     BondReactionTemplate,
+    _prune_one_per_adsorption_triple,
 )
-from ogkmc.sites.diffusion import DiffusionLateral, DiffusionSite
+from ogkmc.sites.diffusion import (
+    DiffusionLateral, DiffusionSite, _prune_one_per_adsorption_pair,
+)
+from ogkmc.sites.identity import member_identifier
 from ogkmc.sites.stability.intermediate_pruning import (
     CompositeDirectEventDetected,
     classify_bond_intermediate,
@@ -101,6 +105,163 @@ def _metadata(*, left: int = 0, right: int = 2) -> dict:
         "right_state_image_index": right,
         "stalled_profile_energies_ev": [0.0, 0.5, 0.1, 0.7, 0.2],
     }
+
+
+def _molecular_hops():
+    """A molecular hop to a top/bridge pose and its atom-order copy."""
+    g = _surface_graph(4)
+    g.nodes[1]["position"] = np.array([3., -1., 0.])
+    g.nodes[2]["position"] = np.array([3., 1., 0.])
+    xyz = np.array([[1., 0., 1.32], [1.83, 0., 1.32]])
+
+    def molecule(iso, members):
+        site = AdsorbateSite(
+            reactant="[H][H]", n_atoms=2, iso_class=iso, positions=xyz.copy(),
+            atom_cliques=members[0], members=members,
+        )
+        site._member_cliques = []
+        for k, contacts in enumerate(members):
+            start = 20 + 10 * iso + 2 * k
+            nodes = [start, start + 1]
+            site.member_node_ids.append(nodes)
+            site._member_cliques.append(tuple(c for c in contacts if c))
+            for j, n in enumerate(nodes):
+                pos = xyz[j].copy()
+                if k == 2:  # Same geometry in a different periodic image.
+                    pos = xyz[1 - j] + g.graph["cell"][0]
+                g.add_node(n, element="H", type="adsorbate", clique=contacts[j],
+                           position=pos, reactant_index=j)
+                for metal in contacts[j] or ():
+                    g.add_edge(n, metal)
+            g.add_edge(*nodes)
+        return site
+
+    top_bridge = [frozenset({0}), frozenset({1, 2})]
+    origin = molecule(0, [[frozenset({0, 1, 2}), None]])
+    intermediate = molecule(1, [
+        [frozenset({1}), frozenset({0, 2})],  # different orientation
+        top_bridge, top_bridge[::-1],
+        [frozenset({0}), frozenset({2, 3})],  # different footprint
+    ])
+    other = molecule(2, [[frozenset({3}), None]])
+    g.graph["adsorbate_sites"] = {"[H][H]": [origin, intermediate, other]}
+    observed = _state(g) + Atoms("H2", positions=xyz)
+    return g, origin, intermediate, other, observed
+
+
+def _hop(iso, left, right, indices):
+    return DiffusionSite(
+        reactant=left.reactant, iso_class=iso,
+        members=[(left, 0, right, i) for i in indices],
+        member_node_ids=[(left.member_node_ids[0], right.member_node_ids[i]) for i in indices],
+        ego_graph=nx.path_graph(3),
+    )
+
+
+def test_molecular_hop_is_not_counted_as_a_direct_bond_change():
+    g, origin, intermediate, _, observed = _molecular_hops()
+    # The union of A, B and C covers all four surface atoms for every
+    # orientation below, even when C itself covers a different triangle.
+    a = _h_site(g, surface_index=1, node_id=10, iso_class=0)
+    b = _h_site(g, surface_index=3, node_id=11, iso_class=1)
+
+    def bond(iso, product, indices, *, exchange=False):
+        x, y = (b, a) if exchange else (a, b)
+        return BondReactionSite(
+            template=BondReactionTemplate("[H]", "[H]", "[H][H]"), iso_class=iso,
+            members=[(x, 0, y, 0, product, i) for i in indices],
+            member_node_ids=[
+                (x.member_node_ids[0], y.member_node_ids[0], product.member_node_ids[i])
+                for i in indices
+            ],
+            ego_graph=nx.path_graph(3),
+        )
+
+    def classify():
+        return classify_bond_intermediate(
+            g, direct, 0, observed, observed, _metadata(left=2, right=4),
+            n_slab=4, n_lateral=0, n_reacting=2, nl_mult=0.9,
+        )
+
+    direct = bond(0, origin, [0])
+    first = bond(1, intermediate, [0])
+    correct = bond(2, intermediate, [1, 2], exchange=True)
+    farther = bond(3, intermediate, [3])
+    hops = [_hop(i, origin, intermediate, indices)
+            for i, indices in enumerate(([0], [1, 2], [3]))]
+    g.graph["bond_reaction_sites"] = _prune_one_per_adsorption_triple(
+        [direct, first, correct, farther],
+    )
+    assert g.graph["bond_reaction_sites"] == [direct, first, correct]
+    assert classify() is None  # A registered bond alone cannot replace the path.
+    g.graph["diffusion_sites"] = {"[H][H]": _prune_one_per_adsorption_pair(hops)}
+    assert g.graph["diffusion_sites"]["[H][H]"] == hops[:2]
+    cert = classify()
+    assert cert["changed_endpoint"] == "c"
+    assert cert["bond_component_member_ids"] == [list(member_identifier(correct, 0))]
+    assert cert["diffusion_component_member_ids"] == [list(member_identifier(hops[1], 0))]
+    # Two demonstrably different poses with the same contact graph are ambiguous.
+    g.nodes[intermediate.member_node_ids[2][0]]["position"][2] += 0.1
+    assert classify() is None
+
+
+def test_diffusion_label_swaps_require_two_hops_via_one_concrete_member():
+    g, origin, intermediate, other, observed = _molecular_hops()
+    direct = _hop(0, origin, other, [0])
+    first = _hop(1, origin, intermediate, [1])
+    second = _hop(2, other, intermediate, [2])
+    hops = [direct, first, second]
+    g.graph["diffusion_sites"] = {"[H][H]": hops}
+
+    def classify():
+        return classify_diffusion_intermediate(
+            g, direct, 0, observed, observed, _metadata(),
+            n_slab=4, n_lateral=0, n_reacting=2, nl_mult=0.9,
+        )
+
+    assert classify() is None
+    hops.append(_hop(3, other, intermediate, [1]))
+    cert = classify()
+    assert cert["intermediate_placement_id"] == list(member_identifier(intermediate, 1))
+    assert len(cert["component_member_ids"]) == 2
+
+
+def test_symmetry_related_bond_cannot_prove_its_own_replacement():
+    g, _, molecule, _, observed = _molecular_hops()
+    a = _h_site(g, surface_index=0, node_id=10, iso_class=0)
+    b = _h_site(g, surface_index=1, node_id=11, iso_class=1)
+    bond = BondReactionSite(
+        template=BondReactionTemplate("[H]", "[H]", "[H][H]"), iso_class=0,
+        members=[(a, 0, b, 0, molecule, i) for i in (0, 1)],
+        member_node_ids=[([10], [11], molecule.member_node_ids[i]) for i in (0, 1)],
+    )
+    g.graph["bond_reaction_sites"] = [bond]
+    g.graph["diffusion_sites"] = {"[H][H]": [_hop(0, molecule, molecule, [1])]}
+    assert classify_bond_intermediate(
+        g, bond, 0, observed, observed, _metadata(left=2, right=4),
+        n_slab=4, n_lateral=0, n_reacting=2, nl_mult=0.9,
+    ) is None
+
+
+def test_hops_sharing_the_direct_diffusion_class_cannot_replace_it():
+    g = _surface_graph(3)
+    sites = [_h_site(g, surface_index=i, node_id=10 + i, iso_class=0) for i in range(3)]
+    site = sites[0]
+    site.member_node_ids = [s.member_node_ids[0] for s in sites]
+    site.members = [s.members[0] for s in sites]
+    site._member_cliques = [s._member_cliques[0] for s in sites]
+    pairs = [(0, 2), (0, 1), (1, 2)]
+    hops = DiffusionSite(
+        reactant=site.reactant, iso_class=0,
+        members=[(site, i, site, j) for i, j in pairs],
+        member_node_ids=[([10 + i], [10 + j]) for i, j in pairs],
+    )
+    g.graph["adsorbate_sites"] = {"[H]": [site]}
+    g.graph["diffusion_sites"] = {"[H]": [hops]}
+    assert classify_diffusion_intermediate(
+        g, hops, 0, _state(g, 0), _state(g, 1), _metadata(),
+        n_slab=3, n_lateral=0, n_reacting=1, nl_mult=1.25,
+    ) is None
 
 
 def test_diffusion_intermediate_requires_unique_registered_component():

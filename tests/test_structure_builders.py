@@ -234,6 +234,7 @@ def test_skew_pd111_o_sites_are_local_and_connectivity_consistent(tolerance):
     )
     valid_members_by_coordination = Counter()
     shared_members_by_coordination = Counter()
+    seen_placements = set()
     for site in o2_sites:
         coordination = tuple(
             sorted(
@@ -243,6 +244,11 @@ def test_skew_pd111_o_sites_are_local_and_connectivity_consistent(tolerance):
             )
         )
         for member_index, member_cliques in enumerate(site.members):
+            # On this symmetric diatomic, exchanging the two labels at
+            # fixed anchors must not create a second KMC member.
+            placement = frozenset(member_cliques)
+            assert placement not in seen_placements
+            seen_placements.add(placement)
             node_ids = site.member_node_ids[member_index]
             positions = np.asarray(
                 [graph.nodes[node_id]["position"] for node_id in node_ids],
@@ -263,11 +269,13 @@ def test_skew_pd111_o_sites_are_local_and_connectivity_consistent(tolerance):
 
     # Each atop, bridge and hollow can also host a bonded pair on one clique.
     assert shared_members_by_coordination == {(1, 1): 25, (2, 2): 75, (3, 3): 50}
-    assert sum(valid_members_by_coordination.values()) == (1050 if tolerance == 0.4 else 1800)
-    assert valid_members_by_coordination[(1, 2)] == (300 if tolerance == 0.4 else 600)
-    assert valid_members_by_coordination[(1, 3)] == (0 if tolerance == 0.4 else 300)
-    assert valid_members_by_coordination[(2, 2)] == 300
-    assert valid_members_by_coordination[(2, 3)] == 300
+    expected = {
+        (1,): 25, (2,): 75, (3,): 50,
+        (1, 2): 150, (2, 2): 150, (2, 3): 150,
+    }
+    if tolerance == 1.6:
+        expected.update({(1, 2): 300, (1, 3): 150, (3, 3): 75})
+    assert valid_members_by_coordination == expected
 
 
 def test_nanoparticle_helpers_require_an_explicit_calculator(monkeypatch):

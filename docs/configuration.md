@@ -859,6 +859,12 @@ directions. The usual geometry and stability filters apply. Symmetry-related
 assignments are grouped. Each retained molecular placement occupies the
 clique once and prevents another molecule from taking it.
 
+Each physical placement contributes one adsorption rate. Exchanging identical
+atoms in a trial pose counts once when a single permutation preserves the
+molecular bonds, atom properties, surface contacts and all positions under
+periodic boundaries. Different orientations, isotope assignments and
+placements on different surface atoms remain distinct.
+
 This option applies to feed species and newly generated species. It can
 introduce a molecular adsorption step before dissociation. The gas fallback
 is only used for a molecule with no surviving adsorbed site. Changing the
@@ -902,7 +908,7 @@ its own NEB transition energy.
 | `enabled` | `false` | Enable diffusion channels. |
 | `max_hops` | `0` | Maximum surface-graph separation used to form hop candidates. |
 | `n_shells_pair` | `1` | Local graph depth used for pair classification. |
-| `prune_by_adsorption_pair` | `true` | Keep one diffusion class per adsorption pair. |
+| `prune_by_adsorption_pair` | `true` | Select the smallest local graph for each pair of adsorption classes and keep distinct orientations on those same sites. |
 | `fmax` | `0.01` eV/Å | NEB force threshold. |
 | `max_steps` | `200` | NEB optimization limit. |
 | `n_images` | `10` | Fixed interior-image count when `image_spacing` is `null`; total frames add two endpoints. |
@@ -942,7 +948,7 @@ halves `dt`; BFGS, which has no timestep, halves `maxstep`. Set the spacing to
 | --- | --- | --- |
 | `enabled` | `false` | Enable bond-changing channels. |
 | `bond_max_hops` | `0` | Maximum distance in surface graph edges between A and B, and from adsorbed C to the union of A and B. Zero requires a shared surface atom at each check. |
-| `include_parent_bridges` | `false` | Also allow disjoint A and B placements that retain the separate surface anchors of adsorbed C. Select a representative of this family separately during triple pruning. |
+| `include_parent_bridges` | `false` | Also allow disjoint A and B placements that retain the separate surface anchors of adsorbed C. Prune this family separately. |
 | `bond_types` | `["SINGLE", "DOUBLE", "TRIPLE"]` | Allowed RDKit bond types. |
 | `include_ring_bonds` | `false` | Include ring-bond transformations. |
 | `include_homo_coupling` | `true` | Permit A + A coupling templates. |
@@ -954,7 +960,7 @@ halves `dt`; BFGS, which has no timestep, halves `maxstep`. Set the spacing to
 | `gas_precursor_distance` | `2.5` Å | Initial minimum molecule-to-slab distance for the precursor relaxation. |
 | `auto_build_leaf_species` | `true` | Build implied species absent from the feed list. |
 | `pair_n_shells` | `1` | Ego-graph depth for triple pruning. |
-| `prune_by_triple` | `true` | Keep the class with the smallest local graph per adsorption triple, within each enabled family. |
+| `prune_by_triple` | `true` | Select the smallest local graph for each adsorption triple within each enabled family and keep distinct orientations on those same sites. |
 | `prune_with_calculator` | `true` | Relax and reject unstable A+B endpoints. |
 | `prune_fmax` | `0.05` eV/Å | Bond-pruning threshold. |
 | `prune_max_steps` | `500` | Bond-pruning step limit. |
@@ -996,8 +1002,14 @@ must be contained in the contact set of a single atom in A or B. This is a
 geometric candidate test. Atom mapping, endpoint stability and the reaction
 path still need to pass their usual checks.
 
-For a given adsorption triple, pruning then keeps up to one ordinary class
-and one class with disjoint fragments that preserve the parent anchors.
+For each adsorption triple, pruning selects the most compact arrangement
+separately for ordinary reactions and for disjoint fragments that preserve
+the parent anchors. Several molecular orientations can occupy the selected
+sites. Each must touch the same set of substrate atoms as the selected
+arrangement **for each endpoint separately**. For example, moving the
+atop end of a molecule between vertices of a threefold hollow can change
+which bond reaction connects to a diffusion step.
+
 Increasing the hop limit alone can admit a candidate that triple pruning
 later discards. The graph size used for pruning does not measure the
 barrier. Changing the option changes the reaction inventory and requires

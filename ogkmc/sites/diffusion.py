@@ -64,6 +64,7 @@ from ogkmc.sites.adsorbate import (
     AdsorbateSite,
 )
 from ogkmc.sites.identity import SiteId, site_identifier
+from ogkmc.sites.placement import compact_orientations, member_clique_union as _member_clique_union
 from ogkmc.sites.stability.adsorption import _surface_bfs_shells
 from ogkmc.core.atom_metadata import atom_metadata_key
 from ogkmc.core.constants import (
@@ -265,21 +266,6 @@ class DiffusionSite:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _member_clique_union(site: AdsorbateSite, m_idx: int) -> frozenset[int]:
-    """Union of bonded-surface cliques for ``site.members[m_idx]``.
-
-    Reads from the cached per-member tuple ``site._member_cliques`` populated
-    by :func:`~ogkmc.sites.adsorbate.find_adsorbate_sites`.
-    """
-    member_cliques = getattr(site, "_member_cliques", None)
-    if member_cliques is None or m_idx >= len(member_cliques):
-        return frozenset()
-    out: set[int] = set()
-    for clq in member_cliques[m_idx]:
-        out |= set(clq)
-    return frozenset(out)
-
 
 def _reactant_orbit_label(data: dict) -> int:
     """Return an adsorbate atom's molecular automorphism-orbit label.
@@ -483,14 +469,11 @@ def _prune_one_per_adsorption_pair(
     verbose: bool = False,
     smiles: str = "",
 ) -> list[DiffusionSite]:
-    """Keep the single smallest-ego :class:`DiffusionSite` per adsorption-pair.
+    """Keep the most compact hops per adsorption pair.
 
     For every unordered pair of adsorption iso-classes ``(ads_iso_a,
-    ads_iso_b)`` that appears in *diffusion_sites*, retains only the
-    :class:`DiffusionSite` whose ego-graph has the fewest nodes + edges
-    (i.e. the most direct / geometrically closest hop path between that pair
-    of site types).  All other iso-classes for the same adsorption pair are
-    discarded.
+    ads_iso_b)``, select the smallest ego graph by nodes + edges. Retain
+    different molecular orientations on those same two surface footprints.
 
     Parameters
     ----------
@@ -526,14 +509,17 @@ def _prune_one_per_adsorption_pair(
     kept_ids: set[SiteId] = set()
     for pair_key, candidates in groups.items():
         best = min(candidates, key=_ego_size)
-        kept_ids.add(site_identifier(best))
+        selected = compact_orientations(candidates, best, symmetric=True)
+        kept_ids.update(site_identifier(site) for site in selected)
         if verbose and len(candidates) > 1:
-            discarded = [c for c in candidates if c is not best]
+            orientations = [s.iso_class for s in selected if s is not best]
+            discarded = [c.iso_class for c in candidates if site_identifier(c) not in kept_ids]
             print(
                 f"  prune_one_per_adsorption_pair[{smiles!r}]: "
                 f"pair {pair_key}: kept iso {best.iso_class} "
                 f"(ego size {_ego_size(best)}), "
-                f"discarded iso classes {[c.iso_class for c in discarded]}"
+                f"discarded iso classes {discarded}"
+                + (f", also kept orientations {orientations}" if orientations else "")
             )
 
     # Preserve original insertion order of surviving sites.
@@ -572,10 +558,9 @@ def find_diffusion_sites(
     n_shells_pair : int
         Surface-only BFS depth used for iso-class deduplication.
     prune_by_adsorption_pair : bool
-        When ``True`` (default), for every unordered pair of adsorption
-        iso-classes keep only the single :class:`DiffusionSite` whose
-        ego-graph is smallest (fewest nodes + edges), i.e. the most direct
-        hop path.  Set to ``False`` to retain all crystallographically-
+        When ``True`` (default), select the smallest ego graph for each
+        unordered pair of adsorption classes, including distinct orientations
+        on the same two footprints. Set to ``False`` to retain all crystallographically-
         distinct hop directions between the same pair of site types.
     verbose : bool
 
@@ -676,7 +661,7 @@ def find_diffusion_sites(
 
                 n_pairs_kept += 1
 
-        # If requested, keep one diffusion site for each adsorption pair.
+        # If requested, keep compact hops for each adsorption pair.
         if prune_by_adsorption_pair:
             diffusion_sites = _prune_one_per_adsorption_pair(
                 diffusion_sites, verbose=verbose, smiles=smiles,

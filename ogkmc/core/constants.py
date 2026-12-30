@@ -355,9 +355,8 @@ NEB_BAND_EVALS: frozenset[str] = frozenset({"images", "batched"})
 NEB_BAND_EVAL: str = "images"
 
 #: When ``True`` (default), :func:`ogkmc.sites.diffusion.find_diffusion_sites`
-#: keeps only **one** :class:`~ogkmc.sites.diffusion.DiffusionSite` per
-#: unordered pair of adsorption iso-classes — the one whose ego-graph has the
-#: fewest nodes + edges (i.e. the most direct / geometrically closest hop path).
+#: selects the smallest ego graph per unordered pair of adsorption classes
+#: and retains distinct orientations on the same endpoint footprints.
 #: Set to ``False`` to retain all crystallographically-distinct hop directions.
 DIFFUSION_PRUNE_BY_ADS_PAIR: bool = True
 
@@ -390,11 +389,9 @@ BOND_MAX_HOPS: int = 0
 BOND_INCLUDE_PARENT_BRIDGES: bool = False
 
 #: When ``True`` (default), :func:`ogkmc.sites.bond.find_bond_sites`
-#: keeps one :class:`~ogkmc.sites.bond.BondReactionSite` per
-#: unordered triple of adsorption iso-classes ``(frozenset({iso_a, iso_b}),
-#: iso_c)`` — the one whose triple ego-graph has the fewest nodes + edges
-#: (a compactness heuristic). If parent bridges are enabled, select their
-#: representative independently from the other candidates for this triple.
+#: selects the smallest ego graph per adsorption triple and retains distinct
+#: orientations on the same endpoint footprints. When enabled, parent
+#: bridges undergo the same selection independently.
 BOND_PRUNE_BY_TRIPLE: bool = True
 
 #: When ``True`` (default), :func:`ogkmc.sites.bond.prune_unstable_bond_sites`

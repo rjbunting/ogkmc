@@ -95,7 +95,8 @@ from ogkmc.sites.adsorbate import (
     AdsorbateSite,
 )
 from ogkmc.sites.identity import SiteId, member_identifier, site_identifier
-from ogkmc.sites.diffusion import _member_clique_union, _reactant_orbit_label
+from ogkmc.sites.diffusion import _reactant_orbit_label
+from ogkmc.sites.placement import compact_orientations, member_clique_union as _member_clique_union
 from ogkmc.sites.stability.adsorption import _surface_bfs_shells
 from ogkmc.species.smiles import (
     canonical_atom_inventory_smiles, canonical_smiles, SmilesError,
@@ -355,8 +356,7 @@ class BondReactionSite:
     #: BFS around the union of A, B, C bonded cliques with the three
     #: placements stamped on as labelled occupied leaves
     #: (``endpoint_role ∈ {"a","b","c"}`` or ``"ab"`` when symmetric).
-    #: Used by :func:`_prune_one_per_adsorption_triple` to pick the
-    #: smallest / most-direct iso-class per adsorption triple.
+    #: Used by :func:`_prune_one_per_adsorption_triple` to select compact sites.
     ego_graph             : Any = None
     n_shells_pair_settled : int = 0
     gas_product           : bool = False
@@ -1396,11 +1396,12 @@ def _prune_one_per_adsorption_triple(
     verbose: bool = False,
     prefix: str = "",
 ) -> list[BondReactionSite]:
-    """Keep one smallest-ego :class:`BondReactionSite` per adsorption triple.
+    """Keep the most compact connections per adsorption triple.
 
     For every species-aware adsorption triple that appears in *bond_sites*,
-    retain only the iso-class whose ``ego_graph`` has the fewest
-    ``nodes + edges``. When requested, keep the contact-preserving splits
+    select the iso-class whose ``ego_graph`` has the fewest ``nodes + edges``
+    and preserve other orientations on the same three surface footprints.
+    When requested, keep the contact-preserving splits
     into disjoint sites in a separate group. Otherwise the same compactness
     heuristic can immediately remove the added route.
     Mirrors :func:`ogkmc.sites.diffusion._prune_one_per_adsorption_pair`.
@@ -1446,14 +1447,18 @@ def _prune_one_per_adsorption_triple(
     kept_ids: set[SiteId] = set()
     for key, candidates in groups.items():
         best = min(candidates, key=_ego_size)
-        kept_ids.add(site_identifier(best))
+        selected = compact_orientations(
+            candidates, best, symmetric=best.template.is_symmetric,
+        )
+        kept_ids.update(site_identifier(site) for site in selected)
         if verbose and len(candidates) > 1:
-            discarded = [c for c in candidates if c is not best]
+            orientations = [s.iso_class for s in selected if s is not best]
+            discarded = [c.iso_class for c in candidates if site_identifier(c) not in kept_ids]
             print(
                 f"  prune_one_per_adsorption_triple{prefix}: "
                 f"triple {key}: kept iso {best.iso_class} "
-                f"(ego size {_ego_size(best)}), discarded "
-                f"{[c.iso_class for c in discarded]}"
+                f"(ego size {_ego_size(best)}), discarded {discarded}"
+                + (f", also kept orientations {orientations}" if orientations else "")
             )
 
     return [brs for brs in bond_sites if site_identifier(brs) in kept_ids]
@@ -1516,6 +1521,9 @@ def find_bond_sites(
         pruning, choose a representative of this family separately.
     deduplicate_iso : bool
         Group isomorphic triples into one :class:`BondReactionSite`.
+    prune_by_triple : bool
+        Select the most compact arrangement of each triple and retain
+        orientations on the same surface atoms at each endpoint.
     verbose : bool
         Print one summary line per template.
 
@@ -1879,7 +1887,7 @@ def find_bond_sites(
                 + (f" plus {n_bridged} via parent anchors" if n_bridged else "")
             )
 
-    # If requested, keep one bond-reaction site for each adsorption triple.
+    # If requested, keep the compact connections for each adsorption triple.
     if prune_by_triple and out:
         before = len(out)
         out = _prune_one_per_adsorption_triple(

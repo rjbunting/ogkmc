@@ -45,8 +45,10 @@ Strategy
    be mutually reachable through ``type=="surface"`` edges; placements whose
    cliques are too far apart (> ``max_pair_shells`` hops) are dropped.
 
-5. **Reduce by isomorphism.**  Decorate the union-of-cliques substrate ego-
-   subgraph with the complete reactant graph and every adsorbate--surface
+5. **Reduce by isomorphism.**  Count a fixed pose only once when a molecular
+   atom permutation reproduces every coordinate and contact. Decorate the
+   local substrate graph around the bonded cliques with the complete
+   reactant graph and every adsorbate--surface
    coordination edge, then group placements by labeled graph isomorphism.
    This preserves which surface clique belongs to each adsorbate atom while
    still folding symmetry-equivalent molecular orientations together.
@@ -115,6 +117,7 @@ from ogkmc.sites.anchors import (
     _kabsch,
     _reserve_node_ids,
 )
+from ogkmc.sites.placement import same_placement
 from ogkmc.utils.logging import get_logger
 from ogkmc.utils.optimizers import (
     DEFAULT_OPTIMIZER,
@@ -3310,6 +3313,8 @@ def find_adsorbate_sites(
 
         adsorbate_sites: list[AdsorbateSite] = []
         seen_signatures: set = set()
+        poses_by_contacts: dict[tuple, list[tuple[list, np.ndarray]]] = {}
+        atom_indices = range(n_atoms)
         rejected_disconnected = 0
 
         def _emit(
@@ -3338,6 +3343,25 @@ def find_adsorbate_sites(
                 reactant, bonded, bonded_positions, G, pbc,
                 shared_pair=len(set(assigned_clique.values())) < len(bonded),
             )
+
+            # A site class shares one energy but each member gets its own
+            # KMC rate. Eliminate pure relabelings before materializing nodes
+            # or building any diffusion/bond members from them. The sorted
+            # contacts are a prefilter only, not a test of molecular symmetry.
+            if len({orbit_id[i] for i in bonded}) < len(bonded):
+                key = tuple(sorted(
+                    (orbit_id[i], tuple(sorted(atom_cliques[i]))) for i in bonded
+                ))
+                prior = poses_by_contacts.setdefault(key, [])
+                if any(
+                    same_placement(
+                        reactant.graph, atom_indices, atom_indices,
+                        old_cliques, atom_cliques, old_positions, positions, cell, pbc,
+                    )
+                    for old_cliques, old_positions in prior
+                ):
+                    return
+                prior.append((atom_cliques, positions))
 
             # Build the local ego graph with a breadth-first search from the
             # union of the bonded cliques.
