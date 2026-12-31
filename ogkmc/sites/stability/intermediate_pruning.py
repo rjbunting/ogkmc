@@ -28,6 +28,7 @@ from ogkmc.sites.stability.transition_energy import stored_peak_is_valid
 
 DIRECT_EVENT_ELEMENTARY = "elementary"
 DIRECT_EVENT_COMPOSITE = "composite"
+DIRECT_EVENT_PENDING = "pending"
 INTERMEDIATE_PRUNING_POLICY = "materialized_component_exact_v3"
 
 
@@ -43,7 +44,7 @@ def direct_event_is_admissible(lateral_class: Any) -> bool:
     """Return whether a lateral result may be installed in the KMC index."""
     return (
         getattr(lateral_class, "direct_event_status", None)
-        != DIRECT_EVENT_COMPOSITE
+        not in (DIRECT_EVENT_COMPOSITE, DIRECT_EVENT_PENDING)
         and (getattr(lateral_class, "stable", None) is not True or stored_peak_is_valid(lateral_class))
     )
 
@@ -801,6 +802,7 @@ __all__ = [
     "CompositeDirectEventDetected",
     "DIRECT_EVENT_COMPOSITE",
     "DIRECT_EVENT_ELEMENTARY",
+    "DIRECT_EVENT_PENDING",
     "INTERMEDIATE_PRUNING_POLICY",
     "classify_bond_intermediate",
     "classify_diffusion_intermediate",

@@ -200,12 +200,28 @@ neighbors, so removing different molecules cannot reuse one removal energy.
 
 ### Diffusion
 
-Diffusion connects two placements of the same species. OGKMC relaxes
-the two endpoints, then starts ordinary NEB. The default anchored solver
-checks for valleys after initial relaxation and around the climbing
-handoff. It selects the nearest relaxed minima around the highest interior
-image and continues only within that interval. This can repeat when a
-new minimum appears. The same rule applies to bond changes.
+Diffusion connects two placements of the same species. OGKMC relaxes and
+checks each endpoint in its original atom order. It then ranks molecular
+graph isomorphisms by the RMS displacement of the migrating atoms in the
+surface frame. The comparison unwraps bonded atoms and chooses one periodic
+translation for the molecule. Atom labels, symmetry orbits and bond
+connectivity constrain the allowed mappings. The slab and spectators keep
+their indices. Image count and interpolation use the shortest mapping.
+A transferred bare band must agree with that atom correspondence.
+
+The default anchored solver checks for valleys after initial relaxation
+and around the climbing handoff. It selects the nearest relaxed minima
+around the highest interior image and continues only within that interval.
+This can repeat when a new minimum appears. The same rule applies to bond
+changes.
+
+If the climbing image stretches the band, the solver can insert a midpoint
+in each oversized interval once per segment. The initial search, any retry
+and the FIRE continuation share that allowance. The solver keeps the endpoints
+fixed, repeats ordinary relaxation and checks the climbing handoff again.
+The gap limit stays in force. An `excessive_gap` error identifies the interval
+and displacement at the rejected step. The saved band may instead show an
+earlier step with lower residual forces.
 
 At each split the channel classifier checks the registered placements and
 component events. It treats identical poses related by atom relabeling as
@@ -214,8 +230,17 @@ same registered member. A bond path needs an alternative bond reaction
 and the diffusion steps connecting its changed endpoint to the original
 placement. Each replacement step must be independent of the direct
 reaction class because its members can share the rate being suppressed.
-Distinct matching poses remain ambiguous. A proven composite suppresses
-the direct event. When the network has no proven replacement, a converged
+Distinct matching poses remain ambiguous. If a diffusion mapping yields a
+registered intermediate, OGKMC tries the remaining mappings in order until
+one gives a direct hop or all split. A numerical failure does not prove a
+split. Before suppressing the shared rate, OGKMC follows known component
+dependencies by diffusion site and lateral class. A circular or failed
+replacement leaves the event pending and outside the rate table. Its
+candidate replacements can be checked again without repeating the bands.
+Older single-mapping suppressions with saved endpoints are reconsidered
+when a symmetric molecule next needs that rate.
+
+When the network has no proven replacement, a converged
 segment on the classified pair supplies the transition energy. The rate
 calculation keeps the original
 endpoints. Both directions use one effective transition-state level with the

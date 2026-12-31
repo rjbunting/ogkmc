@@ -883,16 +883,33 @@ def test_recovery_keeps_both_higher_shoulders_and_splits_the_exposed_valley():
     assert [r["bracket"] for r in log if "bracket" in r] in ([[0, 2]], [[2, 4]])
 
 
-def test_moving_peak_stretches_only_one_interval_and_rechecks_before_climbing():
-    class TiltedWells(Wells):
-        def calculate(self, atoms=None, properties=None, system_changes=all_changes):
-            super().calculate(atoms, properties, system_changes)
-            x = self.atoms.positions[1, 0]
-            s = 0.685
-            self.results["energy"] = 40 * (x**4 / 4 - (1 + s) * x**3 / 3 + s * x**2 / 2)
-            self.results["forces"][1, 0] = -40 * x * (x - 1) * (x - s)
+class TiltedWells(Wells):
+    """Move the summit off center so that the climbing image stretches a spring."""
 
-    ends = [pose(0), pose(1)]
+    def __init__(self, summit=0.685):
+        super().__init__()
+        self.summit = summit
+
+    def calculate(self, atoms=None, properties=None, system_changes=all_changes):
+        super().calculate(atoms, properties, system_changes)
+        x = self.atoms.positions[1, 0]
+        s = self.summit
+        self.results["energy"] = 40 * (x**4 / 4 - (1 + s) * x**3 / 3 + s * x**2 / 2)
+        self.results["forces"][1, 0] = -40 * x * (x - 1) * (x - s)
+
+
+@pytest.mark.parametrize(
+    "stage,extra",
+    [
+        ("initial", {}),
+        ("retry", dict(steps=1, retry=True, refine_on_retry=False, continuation_steps=200)),
+        ("continuation", dict(steps=1, continuation_steps=200)),
+        ("resume", dict(steps=1, start_climbing=True, continuation_steps=200)),
+    ],
+)
+def test_moving_peak_stretches_only_one_interval_and_rechecks_before_climbing(stage, extra):
+    resume = stage == "resume"
+    ends = [pose(x) for x in np.linspace(0, 1, 5)] if resume else [pose(0), pose(1)]
     opts = dict(
         images=3,
         max_gap=0.28,
@@ -901,14 +918,20 @@ def test_moving_peak_stretches_only_one_interval_and_rechecks_before_climbing():
         reuse_points=True,
         verify_mesh=True,
         fmax=0.005,
+        **extra,
     )
-    [coarse] = run_anchored_neb(ends, TiltedWells(), BandSettings(**opts))
+    [coarse] = run_anchored_neb(
+        ends, TiltedWells(), BandSettings(**opts), resume_after_limit=resume
+    )
     assert coarse.status == "excessive_gap"
     events = []
     [band] = run_anchored_neb(
-        ends, TiltedWells(), BandSettings(**opts, repair_climb_gap=True), record=events.append
+        ends, TiltedWells(), BandSettings(**opts, repair_climb_gap=True), record=events.append,
+        resume_after_limit=resume,
     )
     [i] = [i for i, row in enumerate(events) if row.get("stage") == "repair_climb_gap"]
+    assert any("retry" in row for row in events[:i]) is (stage == "retry")
+    assert any("continuation" in row for row in events[:i]) is (stage in {"continuation", "resume"})
     assert events[i]["intervals"] == [3]
     assert events[i + 1]["phase"] == "ordinary"
     assert band.springs == [3, 3, 3, 6, 6]
@@ -916,6 +939,43 @@ def test_moving_peak_stretches_only_one_interval_and_rechecks_before_climbing():
     assert band.path[band.peak].positions[1, 0] == pytest.approx(0.685, abs=0.001)
     assert max(np.diff([im.positions[1, 0] for im in band.path])) <= opts["max_gap"]
     assert all(im.calc is None for im in ends)
+    for j in (0, -1):
+        np.testing.assert_array_equal(band.path[j].positions, ends[j].positions)
+
+
+def test_gap_repair_is_spent_once_across_retry_and_fire():
+    settings = BandSettings(
+        steps=1, retry=True, refine_on_retry=False, continuation_steps=70,
+        max_gap=0.254, climb_hold=2, interpolation="linear", fmax=0.003,
+        repair_climb_gap=True, reuse_points=True, verify_mesh=True,
+    )
+    rows = []
+    [leaf] = run_anchored_neb(
+        [pose(0), pose(1)], TiltedWells(summit=0.78), settings, record=rows.append
+    )
+    [repair] = [i for i, row in enumerate(rows) if row.get("stage") == "repair_climb_gap"]
+    retry = next(i for i, row in enumerate(rows) if "retry" in row)
+    continuation = next(i for i, row in enumerate(rows) if "continuation" in row)
+    assert repair < retry < continuation
+    assert rows[-1]["phase"] == "climb" and rows[-1]["gap"] > settings.max_gap
+    assert leaf.status == "excessive_gap"
+    assert leaf.failed_gap[1] == rows[-1]["gap"]
+    # The saved best band still fits the limit. The diagnostic must describe
+    # the later rejected step, even after rolling back to a different band.
+    assert max(np.diff([im.positions[1, 0] for im in leaf.path])) <= settings.max_gap
+
+
+def test_late_gap_repair_cannot_renew_the_continuation_step_budget():
+    settings = BandSettings(
+        steps=1, continuation_steps=3, max_gap=0.28, climb_hold=2,
+        interpolation="linear", fmax=0.005, repair_climb_gap=True,
+    )
+    rows = []
+    [leaf] = run_anchored_neb([pose(0), pose(1)], TiltedWells(), settings, record=rows.append)
+    repair = next(i for i, row in enumerate(rows) if row.get("stage") == "repair_climb_gap")
+    assert rows[repair - 1]["step"] == 2
+    assert max(row["step"] for row in rows[repair + 1:] if "step" in row) <= 1
+    assert leaf.status == "step_limit"
 
 
 def test_initial_springs_for_nonuniform_restarts():
@@ -1211,6 +1271,16 @@ def _channel(end=1.0, **overrides):
         intermediate_minimum_prominence=0.025,
     )
     return run_neb(pose(0), pose(end), **dict(opts, **overrides))
+
+
+def test_channel_reports_gap_repair_and_unresolved_interval(capsys):
+    result = _channel(calculator=TiltedWells(), image_spacing=0.14, verbose=True)
+    assert result.n_interior == 4
+    log = capsys.readouterr().out
+    assert "bisecting intervals [3]" in log and "limit=0.28 Å" in log
+    with pytest.raises(RuntimeError, match="excessive_gap") as failed:
+        _channel(image_spacing=0.05)
+    assert "segment=A, images=0-1, gap=0.125 Å, limit=0.1 Å" in str(failed.value)
 
 
 def test_anchored_channel_returns_verified_direct_barrier_without_a_live_calculator():
@@ -1579,6 +1649,26 @@ def test_original_pair_rebuilt_before_acceptance(monkeypatch, success):
     assert any("probe_energies" in row for row in rows)
     if success:
         assert [r["matched"] for r in rows if "downhill_endpoint" in r] == [True, True]
+
+
+def test_refitting_original_endpoints_can_repair_a_late_gap():
+    from ogkmc.sites.stability import anchored
+
+    src = anchored.Segment(
+        "AP", "unresolved_flanks", [pose(x) for x in (-1, 0.25, 0.5, 0.75, 1)], 0, 2, True
+    )
+    rows = []
+    result = anchored._refit_original_pair(
+        src, pose(0), pose(1), TiltedWells(summit=0.65),
+        BandSettings(
+            max_gap=0.32, climb_hold=2, steps=200, interpolation="linear",
+            repair_climb_gap=True, continuation_steps=200, fmax=0.005,
+        ),
+        rows.append, lambda *_: None,
+    )
+    assert [r["label"] for r in rows if r.get("stage") == "repair_climb_gap"] == ["APR"]
+    assert result.original_pair_rechecked and result.status == "converged"
+    assert [r["matched"] for r in rows if "downhill_endpoint" in r] == [True, True]
 
 
 @pytest.mark.parametrize("max_checks, retry", [(5, False), (6, True)])

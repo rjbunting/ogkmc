@@ -95,6 +95,11 @@ def solve_channel(
 
     def record(row):
         nonlocal nsteps, splits, classified, bracket
+        if verbose and row.get("stage") == "repair_climb_gap":
+            print(
+                f"  [anchored] {purpose} {row['label']} bisecting intervals "
+                f"{row['intervals']} gap={row['gap']:.6g} Å limit={settings.max_gap:.6g} Å"
+            )
         if verbose and "continuation" in row:
             print(
                 f"  [anchored] {purpose} {row['label']} continuing with {row['optimizer']} "
@@ -149,7 +154,14 @@ def solve_channel(
         images, calculator, settings, record=record, save=save, save_minimum=save_minimum
     )
     if leaf.status != "converged" or not leaf.climb or leaf.fmax > fmax:
-        raise error(f"Anchored {purpose}: {leaf.status}, fmax={leaf.fmax:.6g}")
+        detail = ""
+        if leaf.status == "excessive_gap" and leaf.failed_gap is not None:
+            index, distance = leaf.failed_gap
+            detail = (
+                f", segment={leaf.label}, images={index}-{index + 1}, "
+                f"gap={distance:.6g} Å, limit={settings.max_gap:.6g} Å"
+            )
+        raise error(f"Anchored {purpose}: {leaf.status}, fmax={leaf.fmax:.6g}{detail}")
     if leaf.original_pair_rechecked and splits == 1:
         # A successful retry used the original endpoints, not the proposed split.
         bracket = None

@@ -843,3 +843,129 @@ def test_expansion_removes_obsolete_direct_rate_before_next_draw(kind):
     assert index.reactions[index.leaf_id(direct, 0)] is None
     assert index.total_rate() == reference.total_rate() > 0.
     assert index.sample(.25).site is added[0]
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_replacement_cannot_cycle_through_another_member_of_the_same_rate(first):
+    from ogkmc.reactions._lateral import needs_neb
+    from ogkmc.sites.stability.diffusion import (
+        _try_diffusion_mappings,
+        check_diffusion_site_lateral,
+        commit_diffusion_composite,
+    )
+
+    g = _surface_graph(4)
+    placements = [_h_site(g, surface_index=i, node_id=10 + i, iso_class=i)
+                  for i in range(4)]
+
+    def hops(iso, *pairs):
+        return DiffusionSite(
+            reactant="[H]", iso_class=iso,
+            members=[(placements[i], 0, placements[j], 0) for i, j in pairs],
+            member_node_ids=[([10 + i], [10 + j]) for i, j in pairs],
+        )
+
+    # Each long hop has a physically valid two-leg route via placement 2.
+    # Its second leg relies on another member of the opposite long hop.
+    sites = [hops(0, (0, 1), (2, 3)), hops(1, (0, 3), (2, 1)), hops(2, (0, 2))]
+    g.graph["adsorbate_sites"] = {"[H]": placements}
+    g.graph["diffusion_sites"] = {"[H]": sites}
+    rates, proofs = [], []
+    for site in sites[:2]:
+        rate = check_diffusion_site_lateral(g, site, 0, n_shells=0)
+        assert check_diffusion_site_lateral(g, site, 1, n_shells=0) is rate
+        rates.append(rate)
+        proof = classify_diffusion_intermediate(
+            g, site, 0, _state(g, 0), _state(g, 2), _metadata(),
+            n_slab=4, n_lateral=0, n_reacting=1, nl_mult=1.25,
+        )
+        assert proof is not None
+        proofs.append(proof)
+
+    second = 1 - first
+    assert list(member_identifier(sites[second], 1)) in proofs[first]["component_member_ids"]
+    assert commit_diffusion_composite(g, sites[first], rates[first], proofs[first])
+    assert not commit_diffusion_composite(g, sites[second], rates[second], proofs[second])
+    assert rates[second].direct_event_status is None
+    assert rates[second].direct_event_certificate is None
+    assert rates[second].members == [0, 1]
+    assert not sites[2].lateral_classes  # Dependency lookup never registers new events.
+
+    def split(trial, _seed):
+        retain_refinement_and_maybe_suppress(
+            trial, _state(g, 0), _state(g, 2), _metadata(), proofs[second],
+        )
+
+    pending = rates[second]
+    pending.atoms_b_initial = _state(g, 1)
+    with pytest.raises(CompositeDirectEventDetected, match="awaiting"):
+        _try_diffusion_mappings(
+            g, sites[second], pending, pending.atoms_b_initial, [(0,)], None, split,
+        )
+    assert pending.direct_event_status == "pending"
+    assert pending.stable is None and pending.last_failure_reason is None
+    assert not needs_neb(pending)
+    _reclassify_persisted_diffusion_intermediate(g, sites[second], 0, pending, nl_mult=1.25)
+    assert pending.direct_event_status == "pending"
+
+    rates[first].stable = True
+    rates[first].direct_event_status = "elementary"
+    rates[first].direct_event_certificate = None
+    _reclassify_persisted_diffusion_intermediate(g, sites[second], 0, pending, nl_mult=1.25)
+    assert pending.direct_event_status == "composite"
+    assert pending.direct_event_certificate["component_member_ids"] == proofs[second]["component_member_ids"]
+
+
+def test_old_single_mapping_suppression_reopens_only_when_remapping_is_possible():
+    from ogkmc.sites.stability.diffusion_mapping import DIFFUSION_MAPPING_POLICY
+
+    g, origin, _, other, observed = _molecular_hops()
+    direct = _hop(0, origin, other, [0])
+    lc = DiffusionLateral(0, direct_event_status="composite", atoms_a=observed, atoms_b=observed)
+    lc.direct_event_certificate = {"diffusion_mapping_policy": DIFFUSION_MAPPING_POLICY}
+    _reclassify_persisted_diffusion_intermediate(g, direct, 0, lc, nl_mult=1.25)
+    assert lc.direct_event_status == "composite"
+    lc.direct_event_certificate = {"classification": "composite"}
+    _reclassify_persisted_diffusion_intermediate(g, direct, 0, lc, nl_mult=1.25)
+    assert lc.direct_event_status == "pending"
+    assert lc.direct_event_reason == "diffusion_remapping_required"
+
+
+def test_replacement_uses_matching_spectators_and_allows_independent_parallel_legs():
+    from ogkmc.sites.stability.diffusion import (
+        check_diffusion_site_lateral,
+        commit_diffusion_composite,
+        get_diffusion_bare_lateral,
+    )
+
+    g = _surface_graph(3)
+    a, middle, b = [_h_site(g, surface_index=i, node_id=10 + i, iso_class=i)
+                    for i in range(3)]
+    direct, left, right = _hop(0, a, b, [0]), _hop(1, a, middle, [0]), _hop(2, middle, b, [0])
+    g.graph["adsorbate_sites"] = {"[H]": [a, middle, b]}
+    g.graph["diffusion_sites"] = {"[H]": [direct, left, right]}
+    proof = classify_diffusion_intermediate(
+        g, direct, 0, _state(g, 0), _state(g, 1), _metadata(),
+        n_slab=3, n_lateral=0, n_reacting=1, nl_mult=1.25,
+    )
+    assert proof is not None
+    # A failed bare leg must not invalidate a laterally distinct rate.
+    g.add_node(25, type="adsorbate", element="N", occupied=True, siblings=frozenset())
+    g.add_edge(25, 2)
+    failed = get_diffusion_bare_lateral(g, right, 0, n_shells=0)
+    failed.stable = False
+    available = check_diffusion_site_lateral(g, right, 0, n_shells=0)
+    assert failed is not available
+    available.stable = True
+    bare = get_diffusion_bare_lateral(g, direct, 0, n_shells=0)
+    active = check_diffusion_site_lateral(g, direct, 0, n_shells=0)
+    assert not commit_diffusion_composite(g, direct, bare, proof)
+    assert commit_diffusion_composite(g, direct, active, proof)
+    assert g.nodes[25]["occupied"] is True and available.members == [0]
+
+    # A separately registered mechanism for the same leg is sufficient.
+    alternate = _hop(3, middle, b, [0])
+    alternate.site_id = "independent-mechanism"
+    g.graph["diffusion_sites"]["[H]"].append(alternate)
+    proof["component_member_ids"].append(list(member_identifier(alternate, 0)))
+    assert commit_diffusion_composite(g, direct, bare, proof)

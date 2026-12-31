@@ -78,6 +78,7 @@ class BandSettings:
     restarts still check for valleys immediately.
     With `repair_climb_gap`, bisect stretched intervals once per segment
     during a climb, then repeat ordinary relaxation before climbing again.
+    The first attempt, retries and FIRE continuation share that allowance.
     `downhill_optimizer` independently selects the final two releases
     for rescued direct paths. Its experimental `"spectral"` setting
     uses energy backtracking before a limited-memory basin relaxation.
@@ -269,6 +270,9 @@ class Segment:
     climb: bool
     springs: list[float] | None = None
     original_pair_rechecked: bool = False
+    # A rollback can save a different geometry from the one that tripped
+    # the guard. Retain that interval's left image and actual displacement.
+    failed_gap: tuple[int, float] | None = None
 
     @property
     def energies(self):
@@ -569,9 +573,12 @@ def _optimize(
     check_flanks=None,
     continuing=False,
     assess_only=False,
-    repair_climb_gap=False,
+    repaired_segments: set[str] | None = None,
 ):
     """Return the last evaluated band and an optional accepted split."""
+    if repaired_segments is None:
+        # A standalone re-fit on the original endpoints has its own label.
+        repaired_segments = set()
     neb, images = make_neb_band(
         path[0],
         path[-1],
@@ -707,7 +714,14 @@ def _optimize(
             if gap > settings.max_gap:
                 # An initially resolved mesh can stretch as the summit moves.
                 # Keep every sampled bend and never accept a stretched mesh.
-                if repair_climb_gap and climb and step and gap <= 2 * settings.max_gap:
+                # A repair during continuation spends only its remaining steps
+                # per stage and keeps the continuation's stagnation check.
+                remaining = settings.steps - step if continuing else settings.steps
+                if (
+                    settings.repair_climb_gap and climb and step and remaining > 0
+                    and gap <= 2 * settings.max_gap and label not in repaired_segments
+                ):
+                    repaired_segments.add(label)
                     intervals = [i for i, width in enumerate(gaps) if width > settings.max_gap]
                     refined, new_springs = _bisect_intervals(neb, intervals)
                     record(
@@ -716,17 +730,19 @@ def _optimize(
                     return _optimize(
                         refined,
                         calculator,
-                        replace(settings, refine_peak=False),
+                        replace(settings, refine_peak=False, steps=remaining),
                         label,
                         inspect,
                         record,
                         springs=new_springs,
                         check_flanks=check_flanks,
+                        continuing=continuing,
+                        repaired_segments=repaired_segments,
                     )
-                if best is not None:
-                    best.status = "excessive_gap"
-                    return best, None
-                return result("excessive_gap"), None
+                failed = best or result("excessive_gap")
+                failed.status = "excessive_gap"
+                failed.failed_gap = (gaps.index(gap), gap)
+                return failed, None
             ready = streak >= (1 if climb else settings.climb_hold)
             check_now = step % settings.interval == 0 and (
                 step > 0 or climb or not settings.relax_before_split
@@ -1025,7 +1041,7 @@ def _verify_downhill_pair(segment, calculator, settings, record, save_minimum):
     return True
 
 
-def _local_restart(segment, calculator, settings, inspect, record):
+def _local_restart(segment, calculator, settings, inspect, record, *, repaired_segments=None):
     """Probe both sides before spending more steps on a stalled climb."""
     path = list(segment.path)
     i = segment.peak
@@ -1067,6 +1083,7 @@ def _local_restart(segment, calculator, settings, inspect, record):
             inspect,
             record,
             springs=springs,
+            repaired_segments=repaired_segments,
         )
 
     # Freeze all other images. First step directly along reflected forces
@@ -1113,6 +1130,7 @@ def _local_restart(segment, calculator, settings, inspect, record):
                 record,
                 springs=springs,
                 stationary=i if neb.imax == i else None,
+                repaired_segments=repaired_segments,
             )
         if step == settings.steps:
             break
@@ -1706,6 +1724,10 @@ def run_anchored_neb(
                 return True
         return False
 
+    # Optimizer switches preserve the segment label. A child between newly
+    # selected endpoints gets its own chance to refine a stretched interval.
+    repaired_segments: set[str] = set()
+
     def solve(band, name, stationary=None, *, resume_springs=None):
         nonlocal early_tested
         resuming = name == "A" and resume_after_limit
@@ -1723,7 +1745,7 @@ def run_anchored_neb(
             else resume_springs,
             stationary=stationary,
             assess_only=resuming,
-            repair_climb_gap=settings.repair_climb_gap and not resuming,
+            repaired_segments=repaired_segments,
         )
 
         def recover(current):
@@ -1736,7 +1758,10 @@ def run_anchored_neb(
                 > max(current.energies[0], current.energies[-1]) + 0.001
             ):
                 save(replace(current, label=name + "_peak_attempt1"))
-                return _local_restart(current, calculator, settings, inspect, record)
+                return _local_restart(
+                    current, calculator, settings, inspect, record,
+                    repaired_segments=repaired_segments,
+                )
             return None
 
         correction = None if resuming else recover(segment)
@@ -1799,6 +1824,7 @@ def run_anchored_neb(
                 restart_ci=resume_climb,
                 check_flanks=early_pins if settings.early_minima else None,
                 springs=springs,
+                repaired_segments=repaired_segments,
             )
             # A lost peak can still use the ordinary retry. Never run
             # the same local recovery twice on a segment.
@@ -1864,6 +1890,7 @@ def run_anchored_neb(
                     springs=segment.springs,
                     continuing=True,
                     check_flanks=early_pins if settings.early_minima else None,
+                    repaired_segments=repaired_segments,
                 )
         if segment.status == "converged" and settings.verify_mesh:
             # A sampled peak can hide a second well. Probe only the missing

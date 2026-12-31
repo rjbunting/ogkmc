@@ -58,20 +58,26 @@ from ogkmc.io.calculators import (
     calculator_batch_context,
 )
 from ogkmc.sites.diffusion import DiffusionSite, DiffusionLateral
+from ogkmc.sites.stability.adsorption import _discard_lateral_calculation
 from ogkmc.sites.stability.diffusion import (
     _apply_diffusion_thermochemistry,
     check_diffusion_site_lateral,
     check_diffusion_stability,
+    commit_diffusion_composite,
+    defer_diffusion_replacement,
+    diffusion_has_alternate_mapping,
     DiffusionStabilityError,
     get_diffusion_bare_lateral,
     NEBNotConvergedError,
 )
+from ogkmc.sites.stability.diffusion_mapping import DIFFUSION_MAPPING_POLICY
 from ogkmc.sites.stability.intermediate_pruning import (
     CompositeDirectEventDetected,
+    DIRECT_EVENT_COMPOSITE,
+    DIRECT_EVENT_PENDING,
     classify_diffusion_intermediate,
     direct_event_is_admissible,
     intermediate_pruning_network_signature,
-    mark_composite_direct_event,
 )
 from ogkmc.reactions._diagnostics import note_diagnostic
 from ogkmc.reactions._lateral import (
@@ -165,6 +171,24 @@ def _reclassify_persisted_diffusion_intermediate(
     nl_mult: float,
 ) -> None:
     """Recheck a saved refinement after restart or network expansion."""
+    status = getattr(lateral_class, "direct_event_status", None)
+    saved = getattr(lateral_class, "direct_event_certificate", None) or {}
+    if status == DIRECT_EVENT_PENDING:
+        # A cycle is a property of the available rates, not the static network
+        # signature. Check it again when the class is next encountered.
+        for proof in saved.get("candidates", ()):
+            if commit_diffusion_composite(G, site, lateral_class, proof):
+                note_diagnostic("diffusion", site, lateral_class)
+                break
+        return
+    if status == DIRECT_EVENT_COMPOSITE:
+        # An older checkpoint may only have tried the original index pairing.
+        if (
+            saved.get("diffusion_mapping_policy") != DIFFUSION_MAPPING_POLICY
+            and diffusion_has_alternate_mapping(G, site, member_index, lateral_class)
+        ):
+            defer_diffusion_replacement(lateral_class, [])
+        return
     metadata = getattr(lateral_class, "neb_intermediate_refinement", None)
     if not isinstance(metadata, dict):
         return  # No saved intermediate. Rate evaluation checks validity below.
@@ -213,7 +237,10 @@ def _reclassify_persisted_diffusion_intermediate(
         saved_lateral=lateral_class,
     )
     if certificate is not None:
-        mark_composite_direct_event(lateral_class, certificate)
+        if diffusion_has_alternate_mapping(G, site, member_index, lateral_class):
+            defer_diffusion_replacement(lateral_class, [])
+        elif not commit_diffusion_composite(G, site, lateral_class, certificate):
+            defer_diffusion_replacement(lateral_class, [certificate])
         note_diagnostic("diffusion", site, lateral_class)
     lateral_class.direct_event_network_signature = current_network_signature
 
@@ -602,6 +629,12 @@ def get_applicable_diffusion_for_member(
                 lc,
                 nl_mult=nl_mult,
             )
+            if (
+                getattr(lc, "direct_event_status", None) == DIRECT_EVENT_PENDING
+                and not (lc.direct_event_certificate or {}).get("candidates")
+            ):
+                # Drop stale energies, shortened paths and warm starts together.
+                _discard_lateral_calculation(lc)
             if prepare_seed_thermochemistry(
                 lc, free_energy_options, calculator, ("a", "b", "ts"),
             ):
@@ -743,8 +776,7 @@ def get_applicable_diffusion_for_member(
                     )
                 except CompositeDirectEventDetected as exc:
                     _log.info(
-                        "diff_iso=%d m=%d lat=%d: %s; direct reaction "
-                        "removed from KMC",
+                        "diff_iso=%d m=%d lat=%d: %s",
                         ds.iso_class,
                         index,
                         lc.lateral_class,
@@ -753,8 +785,7 @@ def get_applicable_diffusion_for_member(
                     if verbose:
                         print(
                             f"  [NEB] diff_iso={ds.iso_class} m={index} "
-                            f"lat={lc.lateral_class}: registered "
-                            "intermediate found; direct event suppressed"
+                            f"lat={lc.lateral_class}: {exc}"
                         )
                 except NEBNotConvergedError as exc:
                     # Preserve stable=None: a numerical search failure is

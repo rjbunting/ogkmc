@@ -39,11 +39,9 @@ move from A's geometry to B's geometry.  Per-image atom layout::
 
     [ slab | lat_neighbours | migrating_molecule ]
 
-Atom ordering inside the migrating-molecule block follows the molecule's
-SMILES atom order (``reactant_index`` on the graph node), so corresponding
-atoms in image 0 (A's relaxed positions) and image -1 (B's relaxed
-positions) are guaranteed to line up — a hard requirement for ASE's NEB
-interpolators.
+Each endpoint is relaxed in SMILES order. Before interpolation the migrating
+atoms at B are matched to A by molecular graph isomorphism, trying the
+smallest displacement in the surface frame first.
 
 Calculator handling
 -------------------
@@ -72,7 +70,9 @@ Public API
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from copy import copy
+from threading import RLock
 from typing import Any, TYPE_CHECKING
 
 import numpy as np
@@ -120,6 +120,7 @@ from ogkmc.sites.stability.adsorption import (
 )
 from ogkmc.sites.stability.transition_energy import check_peak_energy, stored_peak_is_valid
 from ogkmc.sites.stability.neb import (
+    NEBRunResult,
     make_neb_band,
     neb_optimizer_logfile,
     neb_refinement_policy,
@@ -127,10 +128,19 @@ from ogkmc.sites.stability.neb import (
     resolve_neb_image_count,
     run_neb,
 )
-from ogkmc.sites.identity import member_identifier
+from ogkmc.sites.identity import member_identifier, site_identifier
+from ogkmc.sites.stability.diffusion_mapping import (
+    DIFFUSION_MAPPING_POLICY,
+    mapped_endpoint,
+    ranked_diffusion_mappings,
+    seed_matches_mapping,
+)
 from ogkmc.sites.stability.intermediate_pruning import (
     CompositeDirectEventDetected,
     DIRECT_EVENT_ELEMENTARY,
+    DIRECT_EVENT_COMPOSITE,
+    DIRECT_EVENT_PENDING,
+    mark_composite_direct_event,
     classify_diffusion_intermediate,
     intermediate_pruning_network_signature,
     retain_refinement_and_maybe_suppress,
@@ -281,6 +291,7 @@ def _build_diffusion_lateral_ego_graph(
     endpoint_a_ids: frozenset,
     endpoint_b_ids: frozenset,
     ignore_occupied_neighbours: bool = False,
+    spectators: frozenset[int] | None = None,
 ) -> nx.Graph:
     """Build the lateral ego-graph for a diffusion pair.
 
@@ -326,7 +337,10 @@ def _build_diffusion_lateral_ego_graph(
                 d = G.nodes[nb]
                 if d.get("type") != "adsorbate":
                     continue
-                if d.get("occupied", False):
+                # A replacement leg moves the original molecule to a new
+                # placement. Use just its fixed spectators in a dry run.
+                occupied = d.get("occupied", False) if spectators is None else nb in spectators
+                if occupied:
                     ads_leaves.add(nb)
 
     result = _complete_adsorbate_environment(G, visited, ads_leaves | set(endpoint_ids))
@@ -518,8 +532,8 @@ def get_diffusion_bare_lateral(
 def _ordered_endpoint_nodes(G: nx.Graph, endpoint_ids) -> list[int]:
     """Order endpoint adsorbate nodes by ``reactant_index`` (SMILES atom index).
 
-    Both endpoints of a hop share the same SMILES, so this gives an
-    atom-to-atom correspondence across A and B (required by ASE NEB).
+    This is the order for constructing and validating one endpoint. The
+    inter-endpoint correspondence is selected after both relaxations.
     """
     present = [int(n) for n in endpoint_ids if n in G]
     return sorted(
@@ -1159,6 +1173,218 @@ def _write_diffusion_calculation_cache(
     )
 
 
+# Different site workers may finish simultaneously. Serialize only the
+# dependency check and publication, never a relaxation or an NEB.
+_diffusion_commit_lock = RLock()
+
+
+def _component_lateral(
+    graph: nx.Graph, site: DiffusionSite, index: int, parent: DiffusionLateral,
+) -> DiffusionLateral | None:
+    """Look up a replacement rate without creating classes or moving atoms."""
+    candidates = [c for c in site.lateral_classes if c.n_shells == parent.n_shells]
+    if not candidates:
+        return None
+    if parent.ego_graph is None or all(c.ego_graph is None for c in candidates):
+        # Old records without a graph can only identify an unambiguous class.
+        return candidates[0] if len(candidates) == 1 else None
+    spectators = frozenset(
+        node for node, attrs in parent.ego_graph.nodes(data=True)
+        if attrs.get("type") == "adsorbate" and not attrs.get("endpoint_role")
+    )
+    a, i, b, j = site.members[index]
+    left, right = site.member_node_ids[index]
+    ego = _build_diffusion_lateral_ego_graph(
+        graph, _member_clique_union(a, i) | _member_clique_union(b, j),
+        parent.n_shells, endpoint_a_ids=frozenset(left), endpoint_b_ids=frozenset(right),
+        spectators=spectators,
+    )
+    for candidate in candidates:
+        other = candidate.ego_graph
+        if other is None or other.graph.get("environment_scope", "local") != ego.graph["environment_scope"]:
+            continue
+        if nx.is_isomorphic(ego, other, node_match=_diffusion_lateral_node_match):
+            return candidate
+    return None
+
+
+def _diffusion_replacement_available(
+    graph: nx.Graph, site: DiffusionSite, lateral: DiffusionLateral, certificate: dict,
+) -> bool:
+    """Reject cycles through *shared rates*, including different concrete members.
+
+    The network is lazy. A registered, unevaluated component may be discovered
+    later. A known composite is usable only via its own acyclic components.
+    """
+    sites = {
+        site_identifier(s): s
+        for s in graph.graph.get("diffusion_sites", {}).get(site.reactant, ())
+    }
+    active: set[tuple[str, int]] = set()
+    proven: set[tuple[str, int]] = set()
+
+    def visit(parent: DiffusionSite, rate: DiffusionLateral, proof: dict) -> bool:
+        key = (site_identifier(parent), rate.lateral_class)
+        if key in active:
+            return False
+        if key in proven:
+            return True
+        active.add(key)
+        try:
+            # A placement pair can have several registered mechanisms. Any
+            # independent one suffices for that leg, but both legs are needed.
+            legs: dict[frozenset, bool] = {}
+            for member in proof.get("component_member_ids", ()):
+                if not isinstance(member, (tuple, list)) or len(member) != 2:
+                    return False
+                child = sites.get(member[0])
+                if child is None:
+                    return False
+                index = next((
+                    i for i in range(len(child.members))
+                    if member_identifier(child, i) == tuple(member)
+                ), None)
+                if index is None:
+                    return False
+                a, i, b, j = child.members[index]
+                pair = frozenset((member_identifier(a, i), member_identifier(b, j)))
+                if legs.setdefault(pair, False):
+                    continue
+                lc = _component_lateral(graph, child, index, rate)
+                if lc is None:
+                    legs[pair] = True  # Lazy evaluation of a registered hop.
+                    continue
+                if (
+                    (member[0], lc.lateral_class) in active
+                    or lc.stable is False
+                    or lc.last_failure_reason
+                    or lc.direct_event_status == DIRECT_EVENT_PENDING
+                ):
+                    continue
+                legs[pair] = lc.direct_event_status != DIRECT_EVENT_COMPOSITE or visit(
+                    child, lc, lc.direct_event_certificate or {},
+                )
+            if len(legs) != 2 or not all(legs.values()):
+                return False
+            proven.add(key)
+            return True
+        finally:
+            active.remove(key)
+
+    return visit(site, lateral, certificate)
+
+
+def commit_diffusion_composite(
+    graph: nx.Graph, site: DiffusionSite, lateral: DiffusionLateral, certificate: dict,
+    *, trial: DiffusionLateral | None = None,
+) -> bool:
+    """Check and latch a replacement in one operation across site workers."""
+    with _diffusion_commit_lock:
+        if not _diffusion_replacement_available(graph, site, lateral, certificate):
+            return False
+        if trial is not None:
+            _adopt_diffusion_attempt(lateral, trial)
+        mark_composite_direct_event(lateral, {
+            **certificate, "diffusion_mapping_policy": DIFFUSION_MAPPING_POLICY,
+        })
+        return True
+
+
+def defer_diffusion_replacement(lateral: DiffusionLateral, candidates: list[dict]) -> None:
+    """Withhold a split path without latching a solver failure or a circular proof.
+
+    An empty candidate list requests fresh mapping of a previously saved band.
+    Otherwise the candidates can be rechecked without another NEB calculation.
+    """
+    lateral.stable = None
+    lateral.direct_event_status = DIRECT_EVENT_PENDING
+    lateral.direct_event_reason = (
+        "unresolved_diffusion_replacement" if candidates else "diffusion_remapping_required"
+    )
+    lateral.direct_event_certificate = {
+        "classification": DIRECT_EVENT_PENDING, "candidates": candidates,
+    }
+
+
+def diffusion_has_alternate_mapping(
+    graph: nx.Graph, site: DiffusionSite, index: int, lateral: DiffusionLateral,
+) -> bool:
+    """Can a newly recognized split of a stored band have a direct alternative?"""
+    left, right = site.member_node_ids[index]
+    if len(left) < 2 or not all(isinstance(x, Atoms) for x in (lateral.atoms_a, lateral.atoms_b)):
+        return False
+    return len(ranked_diffusion_mappings(
+        graph, _ordered_endpoint_nodes(graph, left), _ordered_endpoint_nodes(graph, right),
+        lateral.atoms_a, lateral.atoms_b,
+    )) > 1
+
+
+def _try_diffusion_mappings(
+    graph: nx.Graph,
+    site: DiffusionSite,
+    lateral: DiffusionLateral,
+    endpoint_b: Atoms,
+    mappings: list[tuple[int, ...]],
+    seed: Sequence[Atoms] | None,
+    run_band: Callable[[DiffusionLateral, Sequence[Atoms] | None], NEBRunResult],
+) -> NEBRunResult:
+    """Only a complete set of composite attempts can suppress a shared rate."""
+    rejected: dict[tuple, tuple[DiffusionLateral, dict]] = {}
+    for order in mappings:
+        # Callbacks record intermediate geometries and may latch a composite.
+        # Keep that data local until the assignment has been selected.
+        trial = copy(lateral)
+        trial.atoms_b = mapped_endpoint(endpoint_b, order)
+        trial.atoms_b_initial = mapped_endpoint(lateral.atoms_b_initial, order)
+        trial.neb_intermediate_refinement = None
+        trial.atoms_neb_refinement_initial = trial.atoms_neb_refinement_final = None
+        trial.neb_intermediate_refinement_history = []
+        trial.neb_minimum_checks = []
+        trial.atoms_neb_minimum_candidates = []
+        trial.atoms_neb_minimum_relaxed = []
+        trial.atoms_neb_minimum_source_bands = []
+        trial.atoms_neb_path_initial = trial.atoms_neb_path = None
+        compatible_seed = seed
+        if seed and not seed_matches_mapping(seed, endpoint_b, order, mappings):
+            compatible_seed = None
+        try:
+            result = run_band(trial, compatible_seed)
+        except CompositeDirectEventDetected as exc:
+            # Keep the first band for each distinct replacement. Retaining
+            # exceptions here would keep every optimizer traceback alive.
+            components = tuple(map(tuple, exc.certificate["component_member_ids"]))
+            rejected.setdefault(components, (trial, exc.certificate))
+            continue
+        except Exception:
+            _adopt_diffusion_attempt(lateral, trial)
+            raise
+        _adopt_diffusion_attempt(lateral, trial)
+        return result
+
+    # All chemically allowed mappings split. Prefer the shortest mapping
+    # whose two component rates can be resolved without a dependency cycle.
+    for trial, proof in rejected.values():
+        if commit_diffusion_composite(graph, site, lateral, proof, trial=trial):
+            raise CompositeDirectEventDetected(
+                "All diffusion mappings contain a registered intermediate", proof,
+            )
+    _adopt_diffusion_attempt(lateral, next(iter(rejected.values()))[0])
+    defer_diffusion_replacement(lateral, [proof for _, proof in rejected.values()])
+    raise CompositeDirectEventDetected(
+        "All mappings split, awaiting independent component rates",
+        lateral.direct_event_certificate,
+    )
+
+
+def _adopt_diffusion_attempt(lateral: DiffusionLateral, trial: DiffusionLateral) -> None:
+    """Copy only the selected calculation, leaving live member assignments alone."""
+    for attr, value in vars(trial).items():
+        if attr.startswith(("neb_", "atoms_neb_")) or attr in (
+            "atoms_b", "atoms_b_initial", "direct_event_network_signature",
+        ):
+            setattr(lateral, attr, value)
+
+
 def check_diffusion_stability(
     G: nx.Graph,
     diffusion_site: DiffusionSite,
@@ -1216,7 +1442,7 @@ def check_diffusion_stability(
        connectivity / coordination stability checks.
     2. Same for endpoint-B (migrating molecule at B's positions, atom
        ordering identical to A).
-    3. Build an ``n_images``-image NEB band between the two relaxed endpoints
+    3. Rank symmetry-allowed atom mappings by displacement, then build an NEB band
        (IDPP or linear interpolation, configurable spring constant).  All
        images share one acquired calculator via ASE's
        SingleCalculatorNEB-style path.
@@ -1380,6 +1606,7 @@ def check_diffusion_stability(
         "persist_neb_path": bool(persist_neb_path),
         "capture_neb_path": bool(capture_neb_path),
         "neb_seed_policy": "auto_bare_transfer_resampled_v2",
+        "diffusion_mapping_policy": DIFFUSION_MAPPING_POLICY,
         "neb_geometry_guard": (
             None
             if image_spacing is None
@@ -1558,12 +1785,20 @@ def check_diffusion_stability(
                         nl_mult=nl_mult,
                     )
                     if cached_certificate is not None:
-                        retain_refinement_and_maybe_suppress(
-                            lateral_class,
-                            cached_initial,
-                            cached_final,
-                            cached_refinement,
-                            cached_certificate,
+                        if diffusion_has_alternate_mapping(G, diffusion_site, member_index, lateral_class):
+                            _discard_lateral_calculation(lateral_class)
+                            raise ValueError("Newly classified split requires trying alternate mappings")
+                        if commit_diffusion_composite(
+                            G, diffusion_site, lateral_class, cached_certificate,
+                        ):
+                            raise CompositeDirectEventDetected(
+                                "Cached diffusion has a registered intermediate",
+                                cached_certificate,
+                            )
+                        defer_diffusion_replacement(lateral_class, [cached_certificate])
+                        raise CompositeDirectEventDetected(
+                            "Cached diffusion awaits independent component rates",
+                            lateral_class.direct_event_certificate,
                         )
                 if getattr(lateral_class, "direct_event_status", None) is None:
                     lateral_class.direct_event_status = DIRECT_EVENT_ELEMENTARY
@@ -1621,6 +1856,7 @@ def check_diffusion_stability(
         except CompositeDirectEventDetected:
             raise
         except Exception as exc:
+            lateral_class.atoms_a_initial = atoms_a_init.copy()
             _log.debug(
                 "check_diffusion_stability: calculation cache lookup failed "
                 "(diff_iso=%d lat=%d): %s",
@@ -1769,152 +2005,165 @@ def check_diffusion_stability(
     lateral_class.energy_b = E_b
     lateral_class.atoms_b = atoms_b_opt
 
-    # With both endpoints relaxed, build and optimize the NEB band.
-    image_selection = resolve_neb_image_count(
-        atoms_a_opt,
-        atoms_b_opt,
-        fixed_n_images=int(n_images),
-        image_spacing=image_spacing,
-        min_images=int(min_images),
-        max_images=int(max_images),
-    )
-    resolved_n_images = image_selection.n_images
-    lateral_class.neb_n_images = resolved_n_images
-    lateral_class.neb_n_frames = image_selection.n_frames
-    lateral_class.neb_max_endpoint_displacement = image_selection.max_endpoint_displacement
-    lateral_class.neb_target_image_spacing = image_selection.target_spacing
-    lateral_class.neb_estimated_image_spacing = image_selection.estimated_linear_spacing
-    lateral_class.neb_image_count_limited_by = image_selection.limited_by
-    projected_seed_path = None
-    if seed_images:
-        projected_seed_path = project_neb_path(
-            seed_images,
+    def run_band(trial: DiffusionLateral, compatible_seed: Sequence[Atoms] | None) -> NEBRunResult:
+        image_selection = resolve_neb_image_count(
             atoms_a_opt,
-            atoms_b_opt,
-            n_slab=n_slab,
-            n_lateral=n_lat,
-            n_images=resolved_n_images,
-            interpolation=interpolation,
-            frozen_indices=frozen_indices,
-            neb_method=neb_method,
-            spring_k=spring_k,
+            trial.atoms_b,
+            fixed_n_images=int(n_images),
+            image_spacing=image_spacing,
+            min_images=int(min_images),
+            max_images=int(max_images),
         )
-    lateral_class.neb_seed_fingerprint = seed_fingerprint
-    lateral_class.neb_initialization = (
-        "bare_transfer"
-        if projected_seed_path is not None
-        else ("configured_interpolation_fallback" if seed_images else "configured_interpolation")
-    )
-    if verbose:
-        print(
-            f"  [NEB] images={resolved_n_images} interior / "
-            f"{image_selection.n_frames} frames  "
-            f"spacing≈{image_selection.estimated_linear_spacing:.3f} Å  "
-            f"climb={bool(climb)}  "
-            f"fmax={float(fmax):.4f} eV/Å  max_steps={int(max_steps)}"
+        resolved_n_images = image_selection.n_images
+        trial.neb_n_images = resolved_n_images
+        trial.neb_n_frames = image_selection.n_frames
+        trial.neb_max_endpoint_displacement = image_selection.max_endpoint_displacement
+        trial.neb_target_image_spacing = image_selection.target_spacing
+        trial.neb_estimated_image_spacing = image_selection.estimated_linear_spacing
+        trial.neb_image_count_limited_by = image_selection.limited_by
+        projected_seed_path = None
+        if compatible_seed:
+            projected_seed_path = project_neb_path(
+                compatible_seed,
+                atoms_a_opt,
+                trial.atoms_b,
+                n_slab=n_slab,
+                n_lateral=n_lat,
+                n_images=resolved_n_images,
+                interpolation=interpolation,
+                frozen_indices=frozen_indices,
+                neb_method=neb_method,
+                spring_k=spring_k,
+            )
+        trial.neb_seed_fingerprint = seed_fingerprint
+        trial.neb_initialization = (
+            "bare_transfer"
+            if projected_seed_path is not None
+            else ("configured_interpolation_fallback" if seed_images else "configured_interpolation")
         )
-        if projected_seed_path is not None:
-            print(f"  [NEB] initialization=bare optimized path ({seed_projection_scope})")
-        elif seed_images:
-            print(f"  [NEB] bare path incompatible; using {interpolation} interpolation")
+        # Expose the live initialization mode without publishing a temporary
+        # composite classification or the diagnostics of an abandoned band.
+        lateral_class.neb_initialization = trial.neb_initialization
+        if verbose:
+            print(
+                f"  [NEB] images={resolved_n_images} interior / "
+                f"{image_selection.n_frames} frames  "
+                f"spacing≈{image_selection.estimated_linear_spacing:.3f} Å  "
+                f"climb={bool(climb)}  "
+                f"fmax={float(fmax):.4f} eV/Å  max_steps={int(max_steps)}"
+            )
+            if projected_seed_path is not None:
+                print(f"  [NEB] initialization=bare optimized path ({seed_projection_scope})")
+            elif seed_images:
+                print(f"  [NEB] bare path incompatible; using {interpolation} interpolation")
 
-    def retain_intermediate_refinement(
-        refinement_initial: Atoms,
-        refinement_final: Atoms,
-        metadata: dict[str, Any],
-    ) -> bool:
-        lateral_class.direct_event_network_signature = (
-            intermediate_pruning_network_signature(
+        def retain_intermediate_refinement(
+            refinement_initial: Atoms,
+            refinement_final: Atoms,
+            metadata: dict[str, Any],
+        ) -> bool:
+            trial.direct_event_network_signature = (
+                intermediate_pruning_network_signature(
+                    G,
+                    "diffusion",
+                    diffusion_site,
+                )
+            )
+            certificate = classify_diffusion_intermediate(
                 G,
-                "diffusion",
                 diffusion_site,
+                member_index,
+                refinement_initial,
+                refinement_final,
+                metadata,
+                n_slab=n_slab,
+                n_lateral=n_lat,
+                n_reacting=n_mig,
+                nl_mult=nl_mult,
             )
-        )
-        certificate = classify_diffusion_intermediate(
-            G,
-            diffusion_site,
-            member_index,
-            refinement_initial,
-            refinement_final,
-            metadata,
-            n_slab=n_slab,
-            n_lateral=n_lat,
-            n_reacting=n_mig,
-            nl_mult=nl_mult,
-        )
-        retain_refinement_and_maybe_suppress(
-            lateral_class,
-            refinement_initial,
-            refinement_final,
-            {**metadata, "source_member_id": list(member_identifier(diffusion_site, member_index))},
-            certificate,
-        )
-        return certificate is None
+            retain_refinement_and_maybe_suppress(
+                trial,
+                refinement_initial,
+                refinement_final,
+                {**metadata, "source_member_id": list(member_identifier(diffusion_site, member_index))},
+                certificate,
+            )
+            return certificate is None
 
-    neb_result = run_neb(
-        atoms_a_opt,
-        atoms_b_opt,
-        calculator=calculator,
-        purpose="diffusion NEB",
-        reacting_indices=range(n_slab + n_lat, n_slab + n_lat + n_mig),
-        diffusion=True,
-        nl_mult=nl_mult,
-        n_images=resolved_n_images,
-        interpolation=str(interpolation),
-        spring_k=float(spring_k),
-        climb=bool(climb),
-        frozen_indices=frozen_indices,
-        fmax=float(fmax),
-        max_steps=int(max_steps),
-        optimizer=neb_optimizer,
-        optimizer_kwargs=neb_optimizer_kwargs,
-        climb_optimizer=neb_climb_optimizer,
-        climb_optimizer_kwargs=neb_climb_optimizer_kwargs,
-        neb_method=neb_method,
-        band_eval=neb_band_eval,
-        image_spacing=image_selection.target_spacing,
-        geometry_guard_multiplier=neb_geometry_guard_multiplier,
-        intermediate_check_interval=neb_intermediate_check_interval,
-        intermediate_minimum_recheck_tolerance=neb_intermediate_minimum_recheck_tolerance,
-        intermediate_minimum_max_candidates=neb_intermediate_minimum_max_candidates,
-        intermediate_stagnation_steps=neb_intermediate_stagnation_steps,
-        intermediate_max_refinements=neb_intermediate_max_refinements,
-        intermediate_energy_tolerance=neb_intermediate_energy_tolerance,
-        intermediate_minimum_prominence=neb_intermediate_minimum_prominence,
-        intermediate_optimizer=optimizer,
-        intermediate_optimizer_kwargs=optimizer_kwargs,
-        intermediate_min_images=min_images,
-        intermediate_max_images=max_images,
-        intermediate_refinement_callback=retain_intermediate_refinement,
-        intermediate_minimum_callback=(
-            lambda candidate, relaxed, band, metadata: retain_periodic_minimum_check(
-                lateral_class, candidate, relaxed, band, metadata,
-            )
-        ),
-        verbose=verbose,
-        not_converged_error=NEBNotConvergedError,
-        persist_path=persist_neb_path,
-        # Keep the completed band until transition-state validation and
-        # thermochemistry finish. A successful non-persistent run clears it
-        # below.
-        capture_path=True,
-        initial_path=projected_seed_path,
-        initial_path_callback=(
-            lambda images: setattr(
-                lateral_class,
-                "atoms_neb_path_initial",
-                images,
-            )
-        ),
-        failure_path_callback=(
-            lambda images: setattr(
-                lateral_class,
-                "atoms_neb_path",
-                images,
-            )
-        ),
-        logfile_factory=_neb_optimizer_logfile,
+        return run_neb(
+            atoms_a_opt,
+            trial.atoms_b,
+            calculator=calculator,
+            purpose="diffusion NEB",
+            reacting_indices=range(n_slab + n_lat, n_slab + n_lat + n_mig),
+            diffusion=True,
+            nl_mult=nl_mult,
+            n_images=resolved_n_images,
+            interpolation=str(interpolation),
+            spring_k=float(spring_k),
+            climb=bool(climb),
+            frozen_indices=frozen_indices,
+            fmax=float(fmax),
+            max_steps=int(max_steps),
+            optimizer=neb_optimizer,
+            optimizer_kwargs=neb_optimizer_kwargs,
+            climb_optimizer=neb_climb_optimizer,
+            climb_optimizer_kwargs=neb_climb_optimizer_kwargs,
+            neb_method=neb_method,
+            band_eval=neb_band_eval,
+            image_spacing=image_selection.target_spacing,
+            geometry_guard_multiplier=neb_geometry_guard_multiplier,
+            intermediate_check_interval=neb_intermediate_check_interval,
+            intermediate_minimum_recheck_tolerance=neb_intermediate_minimum_recheck_tolerance,
+            intermediate_minimum_max_candidates=neb_intermediate_minimum_max_candidates,
+            intermediate_stagnation_steps=neb_intermediate_stagnation_steps,
+            intermediate_max_refinements=neb_intermediate_max_refinements,
+            intermediate_energy_tolerance=neb_intermediate_energy_tolerance,
+            intermediate_minimum_prominence=neb_intermediate_minimum_prominence,
+            intermediate_optimizer=optimizer,
+            intermediate_optimizer_kwargs=optimizer_kwargs,
+            intermediate_min_images=min_images,
+            intermediate_max_images=max_images,
+            intermediate_refinement_callback=retain_intermediate_refinement,
+            intermediate_minimum_callback=(
+                lambda candidate, relaxed, band, metadata: retain_periodic_minimum_check(
+                    trial, candidate, relaxed, band, metadata,
+                )
+            ),
+            verbose=verbose,
+            not_converged_error=NEBNotConvergedError,
+            persist_path=persist_neb_path,
+            # Keep the completed band until transition-state validation and
+            # thermochemistry finish. A successful non-persistent run clears it
+            # below.
+            capture_path=True,
+            initial_path=projected_seed_path,
+            initial_path_callback=(
+                lambda images: setattr(
+                    trial,
+                    "atoms_neb_path_initial",
+                    images,
+                )
+            ),
+            failure_path_callback=(
+                lambda images: setattr(
+                    trial,
+                    "atoms_neb_path",
+                    images,
+                )
+            ),
+            logfile_factory=_neb_optimizer_logfile,
+        )
+
+    # Relaxation and intended-clique checks use canonical node order. Only
+    # the NEB, its image count and its stored endpoints need the new pairing.
+    mappings = ranked_diffusion_mappings(
+        G, mig_node_order_a, mig_node_order_b, atoms_a_opt, atoms_b_opt,
     )
+    neb_result = _try_diffusion_mappings(
+        G, diffusion_site, lateral_class, atoms_b_opt, mappings, seed_images, run_band,
+    )
+    atoms_b_opt = lateral_class.atoms_b
     lateral_class.neb_minimum_check_count = neb_result.minimum_check_count
     lateral_class.neb_minimum_candidate_limit_reached = neb_result.minimum_candidate_limit_reached
     E_ts = neb_result.energy_ts

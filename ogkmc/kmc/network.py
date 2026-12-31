@@ -26,6 +26,7 @@ from ogkmc.reactions.diffusion import (
 from ogkmc.sites.adsorbate import AdsorbateSite
 from ogkmc.sites.diffusion import DiffusionSite
 from ogkmc.sites.identity import SiteId, site_identifier
+from ogkmc.sites.stability.intermediate_pruning import direct_event_is_admissible
 from ogkmc.utils.telemetry import increment, instrument, set_gauge
 
 
@@ -177,7 +178,7 @@ class DynamicNetworkExpander:
                     self.system.graph, site, member, lc,
                     nl_mult=self.channels.bond_options.nl_mult,
                 )
-            if getattr(lc, "direct_event_status", None) == "composite":
+            if not direct_event_is_admissible(lc):
                 changes.suppressed_classes.add(id(lc))
                 suppressed.append((site, member, candidate))
         if suppressed:
