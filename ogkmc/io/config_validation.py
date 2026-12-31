@@ -596,6 +596,10 @@ class _Validator:
 
     def adsorption(self, cfg: Any) -> None:
         self.boolean(
+            cfg.exclude_hydrogen_anchors,
+            "adsorption.exclude_hydrogen_anchors",
+        )
+        self.boolean(
             cfg.allow_shared_anchor_cliques,
             "adsorption.allow_shared_anchor_cliques",
         )

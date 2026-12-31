@@ -61,18 +61,25 @@ def test_adds_intramolecular_pair_preserving_old_sites_and_geometry(
     original = signatures(search(g, species, False))
     sites = search(g, species, True)
     assert signatures([s for s in sites if not shared(s)]) == original
-    [pair] = [s for s in sites if shared(s)]
-    assert len(pair.members) == 9
-    seen = set()
-    for m, nodes in zip(pair.members, pair.member_node_ids):
-        i, j = (k for k, c in enumerate(m) if c)
-        assert m[i] == m[j] and species.graph.has_edge(i, j)
-        assert m[i] not in seen
-        seen.add(m[i])
-        xyz = np.array([g.nodes[n]["position"] for n in nodes])
-        assert np.linalg.norm(xyz[:, None] - xyz[None, :], axis=-1) == pytest.approx(
-            species.atoms.get_all_distances(), abs=1.0e-7
-        )
+    # Ethene and peroxide can also share a site through C-H and O-H.
+    # Check every two-anchor class separately from any additional anchors.
+    pairs = [s for s in sites if shared(s) and sum(map(bool, s.atom_cliques)) == 2]
+    assert len(pairs) == (2 if smiles in {"C=C", "OO"} else 1)
+    pair_types = set()
+    for pair in pairs:
+        assert len(pair.members) == 9
+        seen = set()
+        for m, nodes in zip(pair.members, pair.member_node_ids, strict=True):
+            i, j = (k for k, c in enumerate(m) if c)
+            assert m[i] == m[j] and species.graph.has_edge(i, j)
+            pair_types.add(tuple(sorted((species.atoms[i].symbol, species.atoms[j].symbol))))
+            assert m[i] not in seen
+            seen.add(m[i])
+            xyz = np.array([g.nodes[n]["position"] for n in nodes])
+            assert np.linalg.norm(xyz[:, None] - xyz[None, :], axis=-1) == pytest.approx(
+                species.atoms.get_all_distances(), abs=1.0e-7
+            )
+    assert len(pair_types) == len(pairs)
     assert signatures(search(g, species, False)) == original
 
 
@@ -191,10 +198,28 @@ def test_shared_molecular_intermediate_requires_a_registered_route():
     assert g.graph["diffusion_clique_to_members"][contact] == [(hop, 0)]
 
 
+@pytest.mark.parametrize("exclude_h", [False, True])
+def test_methanol_single_anchor_placements_after_symmetry_reduction(exclude_h):
+    mol = build_reactant("CO", relax=False, exclude_hydrogen_anchors=exclude_h)
+    sites = search(slab(fcc111, "Cu", 3.615), mol, False)
+    anchors = {
+        i for s in sites if sum(map(bool, s.atom_cliques)) == 1
+        for i, clique in enumerate(s.atom_cliques) if clique
+    }
+    # The three methyl H atoms are equivalent. The hydroxyl H is distinct.
+    assert len(anchors) == (1 if exclude_h else 3)
+    assert {mol.anchor_orbit[i] for i in anchors} == set(mol.anchor_orbit.values())
+    assert all(s.atom_cliques[0] is None for s in sites)
+
+
 def test_never_joins_unbonded_atoms_or_bypasses_anchor_selection():
-    for smiles in ["C", "O", "[H]", "[O]"]:
+    for smiles in ["C", "[H]", "[O]"]:
         mol = build_reactant(smiles, relax=False)
         assert not any(shared(s) for s in search(slab(), mol, True))
+    water = build_reactant("O", relax=False)
+    assert any(shared(s) for s in search(slab(), water, True))
+    filtered = build_reactant("O", relax=False, exclude_hydrogen_anchors=True)
+    assert not any(shared(s) for s in search(slab(), filtered, True))
     co2 = build_reactant("O=C=O", relax=False)
     co2.anchor_atoms = [0, 2]
     assert not any(shared(s) for s in search(slab(), co2, True))

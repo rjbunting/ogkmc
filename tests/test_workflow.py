@@ -18,6 +18,7 @@ from ogkmc.io.config import (
     AdsorptionCfg,
     BondCfg,
     CheckpointCfg,
+    ConfigError,
     DiffusionCfg,
     FreeEnergyCfg,
     KMCCfg,
@@ -26,6 +27,7 @@ from ogkmc.io.config import (
     ReactantCfg,
     RunConfig,
     StructureCfg,
+    load_config,
 )
 from ogkmc.io.resume_contract import (
     make_resume_contract,
@@ -74,6 +76,50 @@ def test_prepare_calculator_rejects_a_missing_construction_path():
         prepare_calculator(RunConfig(calculator=CalculatorCfg()))
 
 
+def test_hydrogen_anchor_setting_controls_feed_and_checkpoint_compatibility(tmp_path):
+    from ogkmc.workflow.stages import prepare_reactants
+
+    path = tmp_path / "methanol.yaml"
+    base = (
+        'schema_version: "1"\n'
+        'calculator:\n  import_path: ase.calculators.emt.EMT\n'
+        'reactants:\n  - smiles: "CO"\n    relax_in_gas: false\n'
+    )
+
+    def configured(value=None):
+        option = "" if value is None else f"adsorption:\n  exclude_hydrogen_anchors: {value}\n"
+        path.write_text(base + option)
+        return load_config(path)
+
+    def anchors(cfg):
+        builder = _builder(cfg, tmp_path, nx.Graph())
+        mol, = prepare_reactants(cfg, builder.identity, None, builder.thermo_runtime)
+        return mol.anchor_atoms
+
+    default = configured()
+    explicit = configured("false")
+    assert not default.adsorption.exclude_hydrogen_anchors
+    assert anchors(default) == anchors(explicit) == [1, 2, 3, 4, 5]
+    filtered = configured("true")
+    assert anchors(filtered) == [1]
+    with pytest.raises(ConfigError, match=r"adsorption\.exclude_hydrogen_anchors"):
+        configured('"false"')
+
+    assert verify_resume_contract(explicit, make_resume_contract(default)) is None
+
+
+def test_legacy_checkpoint_requires_the_previous_hydrogen_anchor_filter():
+    default = RunConfig()
+    filtered = RunConfig(adsorption=AdsorptionCfg(exclude_hydrogen_anchors=True))
+    legacy = make_resume_contract(filtered)
+    assert "exclude_hydrogen_anchors" not in legacy["scientific_config"]["adsorption"]
+    assert verify_resume_contract(filtered, legacy) is None
+    with pytest.raises(ValueError, match=r"adsorption\.exclude_hydrogen_anchors"):
+        verify_resume_contract(default, legacy)
+    with pytest.raises(ValueError, match=r"adsorption\.exclude_hydrogen_anchors"):
+        verify_resume_contract(filtered, make_resume_contract(default))
+
+
 @pytest.mark.parametrize(
     ("configured_cap", "expected_cap"),
     [(4, 4), (None, None)],
@@ -86,6 +132,7 @@ def test_channel_runtime_propagates_anchor_clique_cap(
         adsorption=AdsorptionCfg(
             anchor_k_max=configured_cap,
             allow_shared_anchor_cliques=True,
+            exclude_hydrogen_anchors=True,
             prune_fmax=0.021,
             prune_max_steps=111,
             endpoint_fmax=0.032,
@@ -111,6 +158,7 @@ def test_channel_runtime_propagates_anchor_clique_cap(
     assert runtime.bond_growth is not None
     assert runtime.bond_growth.anchor_k_max == expected_cap
     assert runtime.bond_growth.to_kwargs()["allow_shared_anchor_cliques"] is True
+    assert runtime.bond_growth.to_kwargs()["exclude_hydrogen_anchors"] is True
     assert runtime.bond_growth.to_kwargs()["bond_include_parent_bridges"] is True
     assert runtime.bond_growth.adsorption_prune_fmax == pytest.approx(0.021)
     assert runtime.bond_growth.adsorption_prune_max_steps == 111
@@ -391,6 +439,7 @@ def test_initial_network_excludes_gas_unstable_leaves(tmp_path, monkeypatch):
     attempted = []
     enumerated = []
     def build(smiles, **kwargs):
+        assert kwargs["exclude_hydrogen_anchors"] is True
         attempted.append(smiles)
         if smiles == "O=O":
             raise ReactantGasUnstableError("missing bonds [(0, 1)]")
@@ -406,7 +455,7 @@ def test_initial_network_excludes_gas_unstable_leaves(tmp_path, monkeypatch):
     monkeypatch.setattr("ogkmc.sites.bond.find_bond_sites", enumerate_sites)
     cfg = RunConfig(
         bond=BondCfg(enabled=True),
-        adsorption=AdsorptionCfg(allow_shared_anchor_cliques=True),
+        adsorption=AdsorptionCfg(allow_shared_anchor_cliques=True, exclude_hydrogen_anchors=True),
     )
     network = _builder(
         cfg, tmp_path, graph, template_builder=lambda *_a: [invalid, valid],

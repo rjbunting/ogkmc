@@ -130,10 +130,8 @@ class Reactant:
         and therefore produce identical configurations when used as
         anchors.  Computed by :func:`find_unique_atoms`.
     anchor_atoms : list[int]
-        Atom indices that are exposed on the convex hull of the relaxed
-        geometry and therefore eligible to bond to the surface.  For
-        diatomics and other degenerate-hull cases (``QHullError``) every
-        atom is returned.  Computed by :func:`find_anchor_atoms`.
+        Exposed atom indices eligible to bond to the surface, including
+        hydrogen by default. Computed by :func:`find_anchor_atoms`.
     anchor_orbit : dict[int, int]
         Anchor index → orbit id.  Anchors sharing an id belong to the
         same intramolecular orbit and produce equivalent placements when
@@ -443,6 +441,7 @@ def find_anchor_atoms(
     reactant: "Reactant",
     *,
     hull_tol: float = 0.1,
+    exclude_hydrogen_anchors: bool = False,
 ) -> list[int]:
     """Return the atom indices of *reactant* exposed on its convex hull.
 
@@ -456,16 +455,8 @@ def find_anchor_atoms(
       is almost coplanar with the molecular exterior but was not selected
       as a strict hull vertex.
 
-    If any non-hydrogen atom is exposed, hydrogen atoms are dropped from the
-    anchor set.  This keeps hydrocarbon fragments such as CH3 carbon-bound
-    while still allowing H-bound activation geometries for closed-shell CH4,
-    where the central carbon is buried and only hydrogens are exposed.
-
-    Degenerate cases (single atom, diatomic, planar molecule with fewer
-    than four atoms) raise ``QhullError`` from
-    :class:`scipy.spatial.ConvexHull`.  In that case **every atom is
-    treated as geometrically exposed** before the non-H preference above is
-    applied.
+    For fewer than four atoms or a degenerate hull, every atom is treated
+    as geometrically exposed before any optional hydrogen filtering.
 
     Parameters
     ----------
@@ -474,6 +465,9 @@ def find_anchor_atoms(
         Centre-to-facet tolerance in Å for deciding whether a non-vertex
         atom is close enough to the molecular exterior to count as exposed.
         Default 0.1.
+    exclude_hydrogen_anchors : bool
+        If true, drop exposed H atoms when at least one non-H atom is
+        exposed. Methane retains its four H anchors in either mode.
 
     Returns
     -------
@@ -483,24 +477,24 @@ def find_anchor_atoms(
     """
     from scipy.spatial import ConvexHull, QhullError
 
-    def _prefer_non_hydrogen(exposed_atoms: set[int]) -> list[int]:
-        symbols = reactant.atoms.get_chemical_symbols()
-        heavy = sorted(
-            int(i) for i in exposed_atoms
-            if symbols[int(i)] != "H"
-        )
-        return heavy if heavy else sorted(int(i) for i in exposed_atoms)
+    def eligible(exposed_atoms: set[int]) -> list[int]:
+        if exclude_hydrogen_anchors:
+            symbols = reactant.atoms.get_chemical_symbols()
+            heavy = {i for i in exposed_atoms if symbols[i] != "H"}
+            if heavy:
+                return sorted(heavy)
+        return sorted(exposed_atoms)
 
     pts = reactant.atoms.get_positions()
     n_atoms = len(pts)
     if n_atoms < 4:
-        return _prefer_non_hydrogen(set(range(n_atoms)))
+        return eligible(set(range(n_atoms)))
 
     try:
         hull = ConvexHull(pts)
     except QhullError:
         # Coplanar / collinear → every atom is treated as an anchor.
-        return _prefer_non_hydrogen(set(range(n_atoms)))
+        return eligible(set(range(n_atoms)))
 
     exposed: set[int] = set(int(v) for v in hull.vertices)
 
@@ -515,7 +509,7 @@ def find_anchor_atoms(
         if np.any(signed >= -float(hull_tol)):
             exposed.add(i)
 
-    return _prefer_non_hydrogen(exposed)
+    return eligible(exposed)
 
 
 # ---------------------------------------------------------------------------
@@ -534,6 +528,7 @@ def build_reactant(
     nl_mult: float = NL_MULT_DEFAULT,
     random_seed: int = RANDOM_SEED,
     hull_tol: float = 0.1,
+    exclude_hydrogen_anchors: bool = False,
     free_energy_options=None,
     free_energy_temperature_k: float | None = None,
     partial_pressure_bar: float = 1.0,
@@ -569,6 +564,8 @@ def build_reactant(
         :data:`~ogkmc.core.constants.RANDOM_SEED`.
     hull_tol : float
         Tolerance passed to :func:`find_anchor_atoms`.  Default 0.1 Å.
+    exclude_hydrogen_anchors : bool
+        Exclude H anchors when a non-H anchor is exposed. Default False.
 
     Returns
     -------
@@ -687,7 +684,9 @@ def build_reactant(
     reactant.unique_nodes = find_unique_atoms(reactant)
 
     # 6. Convex-hull-exposed anchor atoms + orbit map
-    reactant.anchor_atoms = find_anchor_atoms(reactant, hull_tol=hull_tol)
+    reactant.anchor_atoms = find_anchor_atoms(
+        reactant, hull_tol=hull_tol, exclude_hydrogen_anchors=exclude_hydrogen_anchors,
+    )
 
     orbit_id_of: dict[int, int] = {}
     next_id = 0

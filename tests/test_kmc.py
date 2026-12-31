@@ -666,6 +666,7 @@ def test_runtime_species_build_retries_transient_failures(monkeypatch):
         attempts += 1
         assert kwargs["fmax"] == pytest.approx(0.012)
         assert kwargs["steps"] == 123
+        assert kwargs["exclude_hydrogen_anchors"] is True
         if attempts < 3:
             raise RuntimeError("calculator service unavailable")
         return reactant
@@ -688,6 +689,7 @@ def test_runtime_species_build_retries_transient_failures(monkeypatch):
         adsorption_prune_fmax=0.023,
         adsorption_prune_max_steps=234,
         allow_shared_anchor_cliques=True,
+        exclude_hydrogen_anchors=True,
         include_dissociation=False,
         include_coupling=False,
     ) == []

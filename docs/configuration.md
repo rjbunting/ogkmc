@@ -843,10 +843,20 @@ cache or resume contract being able to detect it.
 | `endpoint_fmax` | `0.05` eV/Å | Occupied/unoccupied endpoint threshold used to construct adsorption/desorption rates. |
 | `endpoint_max_steps` | `200` | Occupied/unoccupied endpoint step limit. |
 | `anchor_k_max` | `4` | Maximum anchor clique size. Four covers atop, bridge, three-fold, and four-fold sites while bounding dense-graph enumeration; set to `null` for legacy unbounded enumeration. |
+| `exclude_hydrogen_anchors` | `false` | Allow every exposed atom to anchor. Set to `true` to exclude H when at least one non-hydrogen atom is exposed. |
 | `allow_shared_anchor_cliques` | `false` | Also try a directly bonded pair of eligible anchors in one molecule on the same surface clique. |
 | `n_shells_anchor` | `null` | Anchor-environment graph depth; `null` selects it automatically from molecular reach. |
 | `pair_n_shells` | `1` | Local graph depth used to classify multi-anchor molecular placements. |
 | `max_pair_shells` | `10` | Maximum allowed surface-graph path length between anchors in one placement. |
+
+By default, methanol has five candidate anchors (O and four H). Its carbon
+lies inside the molecular convex hull. With `exclude_hydrogen_anchors: true`,
+only O is eligible. Methane retains its four H anchors in both modes.
+This setting affects anchor selection for feed and newly discovered species.
+It leaves the molecular atom inventory and subsequent symmetry and stability
+checks unchanged. To resume a checkpoint written before this setting existed,
+use `true` to match its stored anchors. Start a fresh run to include the new
+H candidates.
 
 Changing `constants.co_bond_factor` or `anchor_k_max` on a reused graph rebuilds its anchor cache, including
 when changing a finite cap to `null` (`None` in Python) for uncapped enumeration.

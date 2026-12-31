@@ -529,6 +529,7 @@ def resolve_channel_runtime(cfg, frozen_indices: list[int] | None) -> ChannelRun
             bond_prune_max_steps=b.prune_max_steps,
             anchor_k_max=cfg.adsorption.anchor_k_max,
             allow_shared_anchor_cliques=cfg.adsorption.allow_shared_anchor_cliques,
+            exclude_hydrogen_anchors=cfg.adsorption.exclude_hydrogen_anchors,
             bond_types=tuple(b.bond_types),
             include_ring_bonds=b.include_ring_bonds,
             include_homo_coupling=b.include_homo_coupling,

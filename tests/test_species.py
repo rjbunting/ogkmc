@@ -162,10 +162,12 @@ def test_methane_anchor_atoms_exclude_buried_carbon():
         ],
     )
 
-    assert find_anchor_atoms(SimpleNamespace(atoms=atoms)) == [1, 2, 3, 4]
+    mol = SimpleNamespace(atoms=atoms)
+    assert find_anchor_atoms(mol) == [1, 2, 3, 4]
+    assert find_anchor_atoms(mol, exclude_hydrogen_anchors=True) == [1, 2, 3, 4]
 
 
-def test_methyl_anchor_atoms_prefer_carbon_over_hydrogen():
+def test_planar_methyl_includes_hydrogens_unless_filtered():
     atoms = Atoms(
         "CH3",
         positions=[
@@ -176,7 +178,22 @@ def test_methyl_anchor_atoms_prefer_carbon_over_hydrogen():
         ],
     )
 
-    assert find_anchor_atoms(SimpleNamespace(atoms=atoms)) == [0]
+    mol = SimpleNamespace(atoms=atoms)
+    assert find_anchor_atoms(mol) == [0, 1, 2, 3]
+    assert find_anchor_atoms(mol, exclude_hydrogen_anchors=True) == [0]
+
+
+def test_methanol_anchors_exclude_buried_carbon_and_keep_all_exposed_hydrogens():
+    from ogkmc.species.reactant import build_reactant
+
+    methanol = build_reactant("CO", relax=False)
+    assert methanol.anchor_atoms == [1, 2, 3, 4, 5]
+    assert set(methanol.anchor_orbit) == set(methanol.anchor_atoms)
+    assert [methanol.atoms[i].symbol for i in methanol.anchor_atoms] == ["O", "H", "H", "H", "H"]
+    filtered = build_reactant("CO", relax=False, exclude_hydrogen_anchors=True)
+    assert filtered.anchor_atoms == [1]
+    assert filtered.anchor_orbit == {1: methanol.anchor_orbit[1]}
+    assert filtered.atoms.get_chemical_symbols() == methanol.atoms.get_chemical_symbols()
 
 
 def test_io_uses_shared_smiles_dirname_helper():

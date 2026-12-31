@@ -420,6 +420,10 @@ adsorption:
   # Maximum surface anchor-clique size. Four covers atop, bridge, three-fold,
   # and four-fold sites. null restores unbounded enumeration and may be costly.
   anchor_k_max: 4
+  # All exposed atoms can anchor by default. Set true to skip H when
+  # at least one exposed non-hydrogen atom is available.
+  exclude_hydrogen_anchors: false
+
   # Allow two bonded atoms of one molecule to share a surface clique.
   allow_shared_anchor_cliques: false
 

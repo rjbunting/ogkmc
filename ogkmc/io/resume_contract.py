@@ -259,6 +259,10 @@ def scientific_config_payload(cfg: Any) -> dict[str, Any]:
     adsorption = payload.get("adsorption")
     if isinstance(adsorption, dict) and adsorption.get("allow_shared_anchor_cliques") is False:
         adsorption.pop("allow_shared_anchor_cliques")
+    # Checkpoints predating this option always preferred exposed non-H atoms.
+    # Keep the new all-atom default distinct from those stored site lists.
+    if isinstance(adsorption, dict) and adsorption.get("exclude_hydrogen_anchors") is True:
+        adsorption.pop("exclude_hydrogen_anchors")
     payload["_software"] = {
         "ogkmc_version": ogkmc_package.__version__,
         "ogkmc_source_sha256": _ogkmc_source_digest(),

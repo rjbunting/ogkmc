@@ -272,6 +272,7 @@ class BondGrowthOptions:
     optimizer_kwargs: dict[str, Any] = field(default_factory=dict)
     bond_include_parent_bridges: bool = BOND_INCLUDE_PARENT_BRIDGES
     allow_shared_anchor_cliques: bool = False
+    exclude_hydrogen_anchors: bool = False
 
     @classmethod
     def from_mapping(

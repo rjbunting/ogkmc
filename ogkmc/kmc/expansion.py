@@ -512,6 +512,7 @@ def _ensure_species_known(
     optimizer_kwargs: dict[str, Any] | None,
     anchor_k_max: int | None,
     allow_shared_anchor_cliques: bool,
+    exclude_hydrogen_anchors: bool,
     adsorbate_bond_tolerance: float,
     adsorbate_n_shells_anchor: int | None,
     adsorbate_n_shells_pair: int,
@@ -578,6 +579,7 @@ def _ensure_species_known(
                     smi,
                     calculator=calculator,
                     add_hydrogens=add_hydrogens,
+                    exclude_hydrogen_anchors=exclude_hydrogen_anchors,
                     fmax=reactant_fmax,
                     steps=reactant_max_steps,
                     nl_mult=nl_mult,
@@ -813,6 +815,7 @@ def expand_bond_sites_for_new_species(
     optimizer_kwargs: dict[str, Any] | None = None,
     anchor_k_max: int | None = None,
     allow_shared_anchor_cliques: bool = False,
+    exclude_hydrogen_anchors: bool = False,
     adsorbate_bond_tolerance: float = BOND_TOLERANCE,
     adsorbate_n_shells_anchor: int | None = None,
     adsorbate_n_shells_pair: int = N_SHELLS_DEFAULT,
@@ -891,7 +894,7 @@ def expand_bond_sites_for_new_species(
     frozen_indices, nl_mult, adsorption_prune_fmax,
     adsorption_prune_max_steps, bond_prune_fmax, bond_prune_max_steps,
     reactant_fmax, reactant_max_steps, anchor_k_max, allow_shared_anchor_cliques,
-    add_hydrogens
+    add_hydrogens, exclude_hydrogen_anchors
         Forwarded to the per-species reactant, adsorption-site enumeration,
         and bond-site pruning stages as applicable.
     bond_max_hops, bond_include_parent_bridges
@@ -939,6 +942,7 @@ def expand_bond_sites_for_new_species(
             optimizer_kwargs=optimizer_kwargs,
             anchor_k_max=anchor_k_max,
             allow_shared_anchor_cliques=allow_shared_anchor_cliques,
+            exclude_hydrogen_anchors=exclude_hydrogen_anchors,
             adsorbate_bond_tolerance=adsorbate_bond_tolerance,
             adsorbate_n_shells_anchor=adsorbate_n_shells_anchor,
             adsorbate_n_shells_pair=adsorbate_n_shells_pair,

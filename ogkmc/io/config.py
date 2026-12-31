@@ -270,6 +270,8 @@ class AdsorptionCfg:
     max_pair_shells:   int = MAX_PAIR_SHELLS
     #: Try a pair of bonded atoms in one molecule on the same surface clique.
     allow_shared_anchor_cliques: bool = False
+    #: Exclude H anchors only when an exposed non-H atom is available.
+    exclude_hydrogen_anchors: bool = False
 
 
 @dataclass

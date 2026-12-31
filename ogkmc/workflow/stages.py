@@ -369,6 +369,7 @@ def prepare_reactants(
             reactant = build_reactant(
                 reactant_cfg.smiles,
                 add_hydrogens=reactant_cfg.add_hydrogens,
+                exclude_hydrogen_anchors=cfg.adsorption.exclude_hydrogen_anchors,
                 calculator=calculator_resource,
                 relax=reactant_cfg.relax_in_gas,
                 fmax=reactant_cfg.fmax,

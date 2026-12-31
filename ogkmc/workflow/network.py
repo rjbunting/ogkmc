@@ -299,6 +299,7 @@ class SpeciesNetworkBuilder:
                 leaf = build_reactant(
                     canonical,
                     add_hydrogens=False,
+                    exclude_hydrogen_anchors=self.cfg.adsorption.exclude_hydrogen_anchors,
                     calculator=self.calculator_resource,
                     nl_mult=self.cfg.constants.neighbor_list_multiplier,
                     random_seed=self.cfg.kmc.random_seed,
