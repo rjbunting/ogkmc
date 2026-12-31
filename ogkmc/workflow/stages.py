@@ -383,6 +383,7 @@ def prepare_reactants(
                 partial_pressure_bar=float(pressure),
                 symmetry_number=reactant_cfg.symmetry_number,
                 spin=reactant_cfg.spin,
+                energy_correction_ev=reactant_cfg.energy_correction_ev,
                 geometry=reactant_cfg.geometry,
                 vib_cache_root=thermo_runtime.vibration_cache_root,
                 optimizer=cfg.optimization.optimizer,

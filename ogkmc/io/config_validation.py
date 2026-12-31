@@ -554,6 +554,7 @@ class _Validator:
                 )
             if reactant.spin is not None:
                 self.number(reactant.spin, f"{prefix}.spin", minimum=0.0)
+            self.number(reactant.energy_correction_ev, f"{prefix}.energy_correction_ev")
             valid_geometry = {
                 None,
                 "auto",

@@ -242,6 +242,9 @@ class ReactantCfg:
     spin:            float | None      = None
     #: ``"linear"`` / ``"nonlinear"`` / ``"monatomic"`` / ``None`` (auto).
     geometry:        str | None        = None
+    #: Signed offset added once to the isolated gas energy, in eV per molecule.
+    #: Also applies when free_energy.enabled is false.
+    energy_correction_ev: float = 0.0
 
 
 @dataclass

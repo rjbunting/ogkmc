@@ -120,6 +120,53 @@ def test_legacy_checkpoint_requires_the_previous_hydrogen_anchor_filter():
         verify_resume_contract(filtered, make_resume_contract(default))
 
 
+def test_gas_offset_in_electronic_only_workflow_and_resume(tmp_path):
+    from ase.calculators.emt import EMT
+    from ogkmc.workflow.simulation import _feed_reactants
+    from ogkmc.workflow.stages import prepare_reactants
+
+    path = tmp_path / "feed.yaml"
+    path.write_text(
+        'schema_version: "1"\n'
+        'calculator: {import_path: ase.calculators.emt.EMT}\n'
+        'free_energy: {enabled: false}\n'
+        'reactants:\n'
+        '  - {smiles: "[H][H]", relax_in_gas: false, energy_correction_ev: 0.25}\n'
+        '  - {smiles: "[N]", relax_in_gas: false, spin: 1.5}\n'
+    )
+    cfg = load_config(path)
+    builder = _builder(cfg, tmp_path, nx.Graph())
+    corrected, other = prepare_reactants(cfg, builder.identity, EMT(), builder.thermo_runtime)
+    raw = corrected.atoms.copy()
+    raw.calc = EMT()
+    assert corrected.energy == pytest.approx(raw.get_potential_energy() + 0.25)
+    assert corrected.atoms.get_potential_energy() == pytest.approx(corrected.energy)
+    assert other.energy_correction_ev == 0.0
+    feed = _feed_reactants(cfg, [corrected, other])
+    assert feed[0]["thermochemistry"] == pytest.approx({
+        "uncorrected_energy_ev": raw.get_potential_energy(),
+        "energy_correction_ev": 0.25,
+        "energy_ev": corrected.energy,
+    })
+    assert not feed[1]["thermochemistry"]
+
+    original = deepcopy(cfg)
+    original.reactants[0].energy_correction_ev = 0.0
+    legacy = make_resume_contract(original)
+    assert "energy_correction_ev" not in legacy["scientific_config"]["reactants"][0]
+    assert verify_resume_contract(original, legacy) is None
+    with pytest.raises(ValueError, match=r"reactants\[0\]\.energy_correction_ev"):
+        verify_resume_contract(cfg, legacy)
+    with pytest.raises(ValueError, match=r"reactants\[0\]\.energy_correction_ev"):
+        verify_resume_contract(original, make_resume_contract(cfg))
+    restored = RunIdentity(
+        tmp_path, tmp_path / "run_manifest.json", "restored",
+        resume_state=SimpleNamespace(reactants=[corrected, other]),
+    )
+    resumed, _ = prepare_reactants(cfg, restored, None, builder.thermo_runtime)
+    assert resumed.energy == pytest.approx(raw.get_potential_energy() + 0.25)
+
+
 @pytest.mark.parametrize(
     ("configured_cap", "expected_cap"),
     [(4, 4), (None, None)],

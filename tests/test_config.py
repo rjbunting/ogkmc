@@ -523,6 +523,14 @@ def test_all_options_template_lists_every_shared_constant():
     assert cfg.constants.adsorbate_standoff_factor == pytest.approx(0.90)
 
 
+@pytest.mark.parametrize("value", ["true", "null", "'-0.25'", ".nan", ".inf", "-.inf"])
+def test_gas_energy_correction_requires_a_finite_number(tmp_path, value):
+    pytest.importorskip("yaml")
+    body = YAML_OK.replace("calculator:", f"    energy_correction_ev: {value}\ncalculator:")
+    with pytest.raises(ConfigError, match=r"reactants\[0\]\.energy_correction_ev"):
+        load_config(_write(tmp_path, body))
+
+
 @pytest.mark.parametrize(
     ("facet", "miller_index", "min_slab_size"),
     [
@@ -550,6 +558,9 @@ def test_h2_oxidation_pd_uma_cluster_settings(facet, miller_index, min_slab_size
     assert cfg.structure.n_freeze_layers == 2
     assert [reactant.smiles for reactant in cfg.reactants] == ["[H][H]", "O=O"]
     assert [reactant.partial_pressure_bar for reactant in cfg.reactants] == [1.0, 1.0]
+    assert cfg.reactants[0].energy_correction_ev == 0.0
+    assert cfg.reactants[1].spin == 1.0
+    assert cfg.reactants[1].energy_correction_ev == pytest.approx(-0.46772)
     assert cfg.free_energy.enabled and cfg.free_energy.include_ts_vibrations
     assert cfg.kmc.lateral_interactions and cfg.constants.lateral_shells == 0
     assert cfg.kmc.temperature_k == 300.0

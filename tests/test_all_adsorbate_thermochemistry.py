@@ -136,13 +136,14 @@ def test_diffusion_vibrates_spectator_and_migrant_together_in_every_state():
     assert lc.g_b != pytest.approx(lc.g_a)
 
 
-@pytest.mark.parametrize("gas_product", [False, True])
-def test_bond_all_adsorbates_and_gas_remaining_surface_reference(gas_product):
+@pytest.mark.parametrize("gas_product, shift", [(False, 0.), (True, 0.), (True, -0.35)])
+def test_bond_all_adsorbates_and_gas_remaining_surface_reference(gas_product, shift):
     lc = BondReactionLateral(0)
     reference = _diagonal_atoms("CuN", [1, 9])
     lc.atoms_c_gas_reference = reference
     lc.energy_c_gas_reference = -4.
-    gas = SimpleNamespace(energy=-3., gibbs_energy=-3.2, zpe=.05, entropy=.001,
+    gas = SimpleNamespace(energy=-3. + shift, gibbs_energy=-3.2 + shift,
+                          energy_correction_ev=shift, zpe=.05, entropy=.001,
                           frequencies_ev=[.1], imaginary_ev=[])
     site = SimpleNamespace(iso_class=0, gas_reactant=gas,
                            template=SimpleNamespace(smiles_a="[H]", smiles_b="[H]", smiles_c="[H][H]"))
@@ -153,7 +154,7 @@ def test_bond_all_adsorbates_and_gas_remaining_surface_reference(gas_product):
         lc, site, atoms_ab=_diagonal_atoms("CuNH2", [1, 4, 1, 1]),
         atoms_c=_diagonal_atoms("CuNH2", c_curvatures),
         atoms_ts=_diagonal_atoms("CuNH2", [1, 2, [-1, 1, 1], 1]),
-        energy_ab=-10., energy_c=-7., energy_ts=-5., n_slab=1, n_lateral=1, n_reacting=2,
+        energy_ab=-10., energy_c=-7. + shift, energy_ts=-5., n_slab=1, n_lateral=1, n_reacting=2,
         gas_product=gas_product, calculator=DiagonalCalculator(),
         free_energy_options=free_energy.FreeEnergyOptions(), temperature_k=300., vib_cache_root=None,
     )
@@ -162,7 +163,8 @@ def test_bond_all_adsorbates_and_gas_remaining_surface_reference(gas_product):
     assert len(lc.frequencies_ts_ev) == 8
     if gas_product:
         surface_correction = _harmonic_free_energy(reference[1:], 9 * np.eye(3))
-        assert lc.g_c == pytest.approx(-7. + surface_correction - .2)
+        assert lc.g_c == pytest.approx(-7. + shift + surface_correction - .2)
+        assert lc.g_correction_c == pytest.approx(surface_correction - .2)
         assert lc.vib_indices_c == [1]
         assert len(lc.frequencies_c_ev) == 4
         assert lc.zpe_c > gas.zpe

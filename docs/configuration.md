@@ -717,7 +717,8 @@ it checks the calculator.
 | `max_steps` | `500` | Optimizer step limit for the optional gas-phase relaxation. |
 | `partial_pressure_bar` | `null` | Species partial pressure; when omitted, inherits `free_energy.pressure_bar`. Zero prevents gas adsorption. |
 | `symmetry_number` | `null` | Optional ideal-gas symmetry-number override. By default it is inferred from the final gas geometry with pymatgen. |
-| `spin` | `null` | Spin value used by ideal-gas thermochemistry and, when explicitly supplied, to seed molecular initial magnetic moments. |
+| `spin` | `null` | Total spin S for the ideal-gas entropy term `k_B ln(2S + 1)`. An explicit value also seeds molecular initial magnetic moments. The fallback is `free_energy.default_spin`. |
+| `energy_correction_ev` | `0.0` | Signed energy in eV added once per isolated gas molecule, including in electronic-only runs. |
 | `geometry` | `null` | `auto`, `linear`, `nonlinear`, or `monatomic`. |
 
 Isotope labels in SMILES set ASE isotope masses. For example, `[2H][2H]`
@@ -762,6 +763,61 @@ and calculator/backend failures are not classified as gas instability.
 Feed reactants define which desorbing gas species are excluded from the strict
 post-processing product definition. Species auto-built from bond templates
 are surface-generated leaf species and receive zero gas pressure.
+
+### Gas energy references
+
+Each configured molecule can have its own spin and energy offset. Both
+[Pd(100)](../example/h2_oxidation_pd100_uma.yaml) and
+[Pd(111)](../example/h2_oxidation_pd111_uma.yaml) use the following O₂ entry.
+
+```yaml
+reactants:
+  - smiles: "O=O"
+    add_hydrogens: false
+    geometry: linear
+    spin: 1.0
+    energy_correction_ev: -0.46772
+```
+
+The isolated gas reference is `E_gas = E_calculator + energy_correction_ev`.
+When `free_energy.enabled` is true, `G_gas = E_gas + g_correction`. The
+ideal-gas correction already includes the spin entropy. For triplet O₂,
+S = 1 gives a contribution of −0.02840 eV at 300 K. The energy offset
+leaves this term, forces, vibrations, surface energies and NEB images
+unchanged. A negative offset stabilizes the gas and raises the adsorption
+energy by the same magnitude. Reactions that release gas use the same
+shifted reference.
+
+For nonzero offsets, `run_manifest.json` records `uncorrected_energy_ev`,
+`energy_correction_ev` and `energy_ev` in the feed's `thermochemistry`
+entry. Changing the offset requires a fresh run with a new output directory
+and checkpoint path. Zero retains compatibility with unshifted references.
+
+#### How the Pd examples were calibrated
+
+[FAIR-Chem's OC20 guidance](https://facebookresearch.github.io/fairchem/uma-tutorial/)
+uses H₂O and H₂ to establish an oxygen reference because OC20 was trained
+on surface systems. Here we keep the two gas energies computed by
+`uma-s-1p2`/`oc20` for H₂ and H₂O and assign the entire water-formation
+error to O₂. This fits the gas reaction at the example conditions. It
+does not measure the singlet–triplet splitting or validate surface barriers.
+
+At 300 K and 1 bar, the [NIST-JANAF water vapor table](https://janaf.nist.gov/tables/H-064.html)
+gives ΔfG° = −228.500 kJ/mol = −2.368236 eV for
+H₂(g) + ½ O₂(g) → H₂O(g). The following unshifted values include
+OGKMC's ideal-gas contributions with symmetry number 2 for each molecule.
+
+| Gas | SMILES | S | E (eV) | G° (eV) |
+| --- | --- | ---: | ---: | ---: |
+| H₂ | `[H][H]` | 0 | −6.940631 | −6.990119 |
+| O₂ | `O=O` | 1 | −8.519200 | −8.971695 |
+| H₂O | `[H]O[H]` | 0 | −14.151879 | −14.078063 |
+
+The unshifted ΔfG° is −2.602097 eV. Because the reaction consumes half
+an O₂ molecule, the per-molecule shift is
+`2 × (ΔfG°_model − ΔfG°_target) = −0.46772 eV`. OGKMC applies the
+configured value as a constant at any temperature. Recalibrate for other
+models or reference conditions. The DFT example keeps its own gas reference.
 
 ## `calculator`
 

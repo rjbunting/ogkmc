@@ -351,6 +351,10 @@ reactants:
     # free_energy.default_spin (for example, triplet O2 has spin: 1.0).
     spin: null
 
+    # Signed offset in eV per molecule added to the gas energy before
+    # ideal-gas thermochemistry. Also applies with free_energy.enabled: false.
+    energy_correction_ev: 0.0
+
     # null infers geometry. Explicit overrides are linear, nonlinear, or
     # monatomic. "auto" is accepted as an alias, but null is recommended here.
     geometry: null

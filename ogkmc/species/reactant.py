@@ -45,6 +45,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from numbers import Real
 from typing import Any
 
 import numpy as np
@@ -119,9 +120,9 @@ class Reactant:
         Node attributes: ``element``, ``position``, ``index``,
         ``type`` (always ``"adsorbate"``), ``covalent_radius``.
     energy : float
-        Total energy of the relaxed gas-phase reactant in eV.  ``nan`` if
-        no calculator was supplied to :func:`build_reactant` (or the
-        single-point evaluation failed).  Used as the gas-phase reference
+        Gas-phase electronic energy in eV, including ``energy_correction_ev``.
+        ``nan`` if no calculator was supplied to :func:`build_reactant`.
+        Used as the gas-phase reference
         ``E_gas`` in :func:`ogkmc.sites.adsorbate.optimise_unique_configurations`.
     unique_nodes : dict[str, list[list[int]]]
         Orbits of the intramolecular automorphism group, keyed by
@@ -170,6 +171,8 @@ class Reactant:
     #: SMILES with every simulated H explicit; preserves the feed label while
     #: retaining its configured H policy for subsequent bond-network growth.
     atom_inventory_smiles : str                = ""
+    #: Signed offset already included in energy and, when computed, gibbs_energy.
+    energy_correction_ev : float               = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -534,6 +537,7 @@ def build_reactant(
     partial_pressure_bar: float = 1.0,
     symmetry_number: int | None = None,
     spin: float | None = None,
+    energy_correction_ev: float = 0.0,
     geometry: str | None = None,
     vib_cache_root: str | None = None,
     relax: bool = True,
@@ -556,6 +560,13 @@ def build_reactant(
         Force convergence threshold for ASE optimisation (eV/Å).  Default 0.05.
     steps : int
         Maximum ASE optimisation steps.  Default 500.
+    spin : float or None
+        Total spin S for ideal-gas entropy. An explicit S also seeds the
+        molecule's initial magnetic moments with a total of 2S.
+    energy_correction_ev : float
+        Signed eV per molecule added to the isolated electronic energy after
+        evaluation and before ideal-gas thermochemistry. The offset also
+        applies in electronic-only runs and leaves forces unchanged.
     nl_mult : float
         Neighbour-list multiplier passed to :func:`~ogkmc.core.graph.build_graph`.
         Default ``NL_MULT_DEFAULT`` (currently 0.90).
@@ -596,6 +607,12 @@ def build_reactant(
     >>> r.unique_nodes["H"]              # the two H atoms are equivalent
     [[1, 2]]
     """
+    if isinstance(energy_correction_ev, bool) or not isinstance(energy_correction_ev, Real):
+        raise ValueError("energy_correction_ev must be a finite number")
+    energy_correction_ev = float(energy_correction_ev)
+    if not np.isfinite(energy_correction_ev):
+        raise ValueError("energy_correction_ev must be a finite number")
+
     # 1. SMILES → 3-D geometry
     atoms = _smiles_to_atoms(
         smiles,
@@ -615,7 +632,7 @@ def build_reactant(
         )
 
     # 2. Optional ASE relaxation + energy
-    energy = float("nan")
+    raw_energy = energy = float("nan")
     if calculator is not None:
         optimized_forces = None
         with acquire_calculator(calculator, purpose="gas-phase reactant relaxation") as calc:
@@ -640,7 +657,7 @@ def build_reactant(
                             optimized_forces = optimized_snapshot.calc.results.get(
                                 "forces"
                             )
-                    energy = float(atoms.get_potential_energy())
+                    raw_energy = float(atoms.get_potential_energy())
                 except Exception as exc:
                     raise RuntimeError(
                         f"build_reactant({smiles!r}) could not evaluate its gas-phase energy"
@@ -648,11 +665,16 @@ def build_reactant(
             finally:
                 atoms.calc = None
                 atoms.set_pbc(original_pbc)
-            if not np.isfinite(energy):
+            if not np.isfinite(raw_energy):
                 raise ValueError(
-                    f"build_reactant({smiles!r}) returned non-finite gas energy {energy!r}"
+                    f"build_reactant({smiles!r}) returned non-finite gas energy {raw_energy!r}"
                 )
-        if relax:
+        # Shift only the isolated reference. All downstream E and G lookups
+        # consume this value, while the live calculator and forces stay intact.
+        energy = raw_energy + energy_correction_ev
+        if not np.isfinite(energy):
+            raise ValueError(f"build_reactant({smiles!r}) has non-finite corrected gas energy")
+        if relax or energy_correction_ev != 0.0:
             atoms = copy_atoms_with_results(
                 atoms,
                 energy=energy,
@@ -675,6 +697,7 @@ def build_reactant(
         atoms=atoms,
         graph=graph,
         energy=energy,
+        energy_correction_ev=energy_correction_ev,
         atom_inventory_smiles=canonical_atom_inventory_smiles(
             smiles, add_hydrogens=add_hydrogens,
         ),
@@ -741,5 +764,14 @@ def build_reactant(
             "temperature_k":          thermo.get("temperature_k"),
             "pressure_bar":           thermo.get("pressure_bar"),
         }
+
+    if calculator is not None and energy_correction_ev != 0.0:
+        # Keep the gas reference auditable in the run manifest even when
+        # thermochemistry is disabled.
+        reactant.thermo_meta.update(
+            uncorrected_energy_ev=raw_energy,
+            energy_correction_ev=energy_correction_ev,
+            energy_ev=energy,
+        )
 
     return reactant

@@ -251,6 +251,11 @@ def scientific_config_payload(cfg: Any) -> dict[str, Any]:
                 calculator[key] = _normalise_existing_artifacts(calculator[key])
     for path in SAFE_RESUME_CONFIG_PATHS:
         _remove_path(payload, path)
+    # Earlier checkpoints used unshifted gas references. A nonzero shift
+    # changes the stored gas energies and rates and must invalidate a resume.
+    for reactant in payload.get("reactants", []):
+        if isinstance(reactant, dict) and reactant.get("energy_correction_ev") == 0.0:
+            reactant.pop("energy_correction_ev")
     # Older checkpoints used only the A/B hop rule. Preserve their exact
     # scientific payload when the new enumeration option remains off.
     bond = payload.get("bond")

@@ -476,9 +476,11 @@ and the [configuration controls](docs/configuration.md#lateral-interaction-range
 Gas-phase rotational symmetry numbers are inferred from the final molecular
 coordinates with pymatgen and recorded with the detected point group in the
 thermochemistry metadata and run manifest. Reactants can still declare
-`symmetry_number` as an explicit override. Pressure, spin, and geometry remain
-configurable under `reactants`; spin cannot generally be inferred from
-molecular geometry.
+`symmetry_number` as an explicit override. Each reactant can set its total
+spin `spin` for ideal-gas entropy and a signed `energy_correction_ev` per
+molecule. The offset shifts the electronic and Gibbs gas references equally.
+See [gas energy references](docs/configuration.md#gas-energy-references)
+for the O₂ calibration used in the Pd UMA examples.
 
 ## Outputs
 

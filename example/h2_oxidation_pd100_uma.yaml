@@ -55,6 +55,9 @@ reactants:
     partial_pressure_bar: 1.0
     geometry: linear
     spin: 1.0
+    # Per O2, fitted to H2(g) + 1/2 O2(g) -> H2O(g) at 300 K, 1 bar
+    # for uma-s-1p2/oc20. See docs/configuration.md, Gas energy references.
+    energy_correction_ev: -0.46772
 
 # H* and O* can be auto-built as zero-pressure leaf species from dissociation
 # templates. The KMC bond-expansion hook then derives later surface reactions.

@@ -5,12 +5,14 @@ import pickle
 
 from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
+from ase.units import kB
 import networkx as nx
 import numpy as np
 import pytest
 
 from ogkmc.kmc.expansion import SpeciesExpansionError, expand_bond_sites_for_new_species
 from ogkmc.species import ReactantConnectivityError, ReactantGasUnstableError, build_reactant
+from ogkmc.thermo.free_energy import FreeEnergyOptions
 
 
 class TargetMinimum(Calculator):
@@ -71,6 +73,59 @@ def test_real_relaxation_accepts_correct_structure_and_preserves_energy(smiles):
     assert reactant.energy == pytest.approx(0, abs=1e-12)
     assert reactant.atoms.get_potential_energy() == pytest.approx(reactant.energy)
     assert not reactant.graph.graph["pbc"].any()
+
+
+def test_gas_offset_and_spin_entropy_are_independent():
+    from ogkmc.reactions.adsorption import _energetics_cached
+    from ogkmc.sites.adsorbate import AdsorbateSiteLateral
+
+    def molecule(spin, shift=0.0):
+        return build_reactant(
+            "O=O", calculator=TargetMinimum(), fmax=1e-7, spin=spin,
+            energy_correction_ev=shift, free_energy_options=FreeEnergyOptions(enabled=True),
+            free_energy_temperature_k=300.0, symmetry_number=2, geometry="linear",
+        )
+
+    singlet_control = molecule(0.0)
+    original = molecule(1.0)
+    shift = -0.32
+    corrected = molecule(1.0, shift)
+    assert original.energy == pytest.approx(singlet_control.energy)
+    assert original.gibbs_energy - singlet_control.gibbs_energy == pytest.approx(
+        -kB * 300.0 * np.log(3)
+    )
+    assert corrected.energy - original.energy == pytest.approx(shift)
+    assert corrected.gibbs_energy - original.gibbs_energy == pytest.approx(shift)
+    assert corrected.g_correction == pytest.approx(original.g_correction)
+    assert corrected.frequencies_ev == pytest.approx(original.frequencies_ev)
+    assert corrected.atoms.get_potential_energy() == pytest.approx(corrected.energy)
+    np.testing.assert_allclose(corrected.atoms.positions, original.atoms.positions)
+    np.testing.assert_allclose(corrected.atoms.get_forces(), original.atoms.get_forces())
+
+    # Reuse one pair of surface states to exercise both directions of the rate cache.
+    lc = AdsorbateSiteLateral(0, energy_occupied=-1.0, energy_unoccupied=0.0)
+    lc.g_occupied, lc.g_unoccupied = -0.8, 0.1
+    for use_g in (False, True):
+        for occupied, sign in ((False, -1), (True, 1)):
+            deltas = [
+                _energetics_cached(
+                    lc, mol.energy, occupied, temperature=300.0,
+                    g_gas=mol.gibbs_energy if use_g else None,
+                )[0]
+                for mol in (original, corrected)
+            ]
+            assert deltas[1] - deltas[0] == pytest.approx(sign * shift)
+
+
+@pytest.mark.parametrize("invalid", [True, "0.2", float("nan"), float("inf")])
+def test_direct_gas_offset_validation(invalid):
+    with pytest.raises(ValueError, match="energy_correction_ev"):
+        build_reactant("[H]", energy_correction_ev=invalid)
+
+
+def test_gas_offset_without_calculator_cannot_create_a_reference():
+    mol = build_reactant("[H]", energy_correction_ev=0.2)
+    assert np.isnan(mol.energy) and np.isnan(mol.gibbs_energy)
 
 
 @pytest.mark.parametrize("smiles,add_hydrogens,n_atoms,n_bonds", [
